@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+
+# Build output
+frontend/dist/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Local test media (never commit movies)
+test-media/
+*.log
+
+# Portable MPV binaries are downloaded with scripts/fetch-mpv.ps1
+# (mpv.exe is larger than GitHub's 100 MB file limit)
+src-tauri/resources/mpv/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

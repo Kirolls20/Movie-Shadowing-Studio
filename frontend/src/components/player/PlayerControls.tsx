@@ -1,0 +1,123 @@
+import {
+  Captions,
+  CaptionsOff,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+} from "lucide-react";
+import { usePlayer } from "../../hooks/usePlayer";
+import { cn } from "../../utils/cn";
+import { formatSpeed, formatTime, nearestSpeed } from "../../utils/format";
+import { IconButton } from "../common/IconButton";
+import { SeekBar } from "./SeekBar";
+import { VolumeControl } from "./VolumeControl";
+
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+export function PlayerControls({ className }: { className?: string }) {
+  const {
+    state,
+    togglePause,
+    seek,
+    seekBy,
+    setSpeed,
+    setVolume,
+    setSubtitleVisibility,
+    setFullscreen,
+  } = usePlayer();
+
+  const busy = state.status === "idle" || state.status === "loading" || state.status === "error";
+  const isPlaying = state.status === "playing";
+  const canSeek = !busy && state.durationMs != null && state.durationMs > 0;
+
+  return (
+    <div className={cn("flex flex-col gap-2", className)}>
+      <div className="flex items-center gap-2.5">
+        <span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted">
+          {formatTime(state.positionMs)}
+        </span>
+        <SeekBar
+          positionMs={state.positionMs}
+          durationMs={state.durationMs}
+          disabled={!canSeek}
+          onSeek={(positionMs) => void seek(positionMs)}
+        />
+        <span className="w-12 shrink-0 text-xs tabular-nums text-muted">
+          {state.durationMs ? formatTime(state.durationMs) : "--:--"}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1">
+        <IconButton label="Back 5 seconds" onClick={() => void seekBy(-5000)} disabled={!canSeek}>
+          <RotateCcw size={17} />
+        </IconButton>
+
+        <button
+          type="button"
+          onClick={() => void togglePause()}
+          disabled={busy}
+          aria-label={isPlaying ? "Pause" : "Play"}
+          title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+          className="mx-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-app transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {isPlaying ? (
+            <Pause size={18} fill="currentColor" />
+          ) : (
+            <Play size={18} fill="currentColor" className="ml-0.5" />
+          )}
+        </button>
+
+        <IconButton label="Forward 5 seconds" onClick={() => void seekBy(5000)} disabled={!canSeek}>
+          <RotateCw size={17} />
+        </IconButton>
+
+        <div className="mx-2 h-5 w-px bg-border" />
+
+        <VolumeControl
+          volume={state.volume}
+          disabled={state.status === "idle" || state.status === "error"}
+          onVolume={(volume) => void setVolume(volume)}
+        />
+
+        <div className="flex-1" />
+
+        <label className="flex items-center gap-1.5 text-xs text-muted">
+          <span className="hidden sm:inline">Speed</span>
+          <select
+            aria-label="Playback speed"
+            value={nearestSpeed(state.speed, SPEED_OPTIONS)}
+            onChange={(event) => void setSpeed(Number(event.target.value))}
+            disabled={busy}
+            className="h-8 rounded-md border border-border bg-panel-2 px-2 text-xs text-text outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+          >
+            {SPEED_OPTIONS.map((speed) => (
+              <option key={speed} value={speed}>
+                {formatSpeed(speed)}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <IconButton
+          label={state.subtitleVisible ? "Hide subtitles" : "Show subtitles"}
+          active={state.subtitleVisible}
+          onClick={() => void setSubtitleVisibility(!state.subtitleVisible)}
+          disabled={busy}
+        >
+          {state.subtitleVisible ? <Captions size={18} /> : <CaptionsOff size={18} />}
+        </IconButton>
+
+        <IconButton
+          label={state.fullscreen ? "Exit fullscreen (F)" : "Enter fullscreen (F)"}
+          onClick={() => void setFullscreen(!state.fullscreen)}
+          disabled={state.status === "idle"}
+        >
+          {state.fullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+        </IconButton>
+      </div>
+    </div>
+  );
+}

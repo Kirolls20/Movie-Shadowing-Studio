@@ -1,0 +1,148 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-app: var(--app);
+  --color-panel: var(--panel);
+  --color-panel-2: var(--panel-2);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial,
+    sans-serif;
+}
+
+:root,
+[data-theme="dark"] {
+  --app: #0a0c10;
+  --panel: #101318;
+  --panel-2: #161a21;
+  --surface: #1b2029;
+  --border: #232935;
+  --border-strong: #313949;
+  --text: #e9ecf1;
+  --muted: #98a2b3;
+  --faint: #6b7688;
+  --accent: #6aa4ff;
+  --accent-hover: #85b6ff;
+  --accent-soft: rgba(106, 164, 255, 0.14);
+  --danger: #f97066;
+  --success: #4ade80;
+}
+
+[data-theme="light"] {
+  --app: #f3f5f8;
+  --panel: #ffffff;
+  --panel-2: #eef1f5;
+  --surface: #e6eaf0;
+  --border: #dce1e9;
+  --border-strong: #c3cad7;
+  --text: #141922;
+  --muted: #586274;
+  --faint: #7d8798;
+  --accent: #2f6fde;
+  --accent-hover: #255ec4;
+  --accent-soft: rgba(47, 111, 222, 0.12);
+  --danger: #d92d20;
+  --success: #15803d;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* Transparent by default so the MPV video surface behind the WebView can show
+   through the player's video area. AppShell paints an opaque backdrop when the
+   video is not visible. */
+html,
+body {
+  background: transparent;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: var(--border-strong);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+input[type="range"].mss-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].mss-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--slider-track, var(--border-strong));
+}
+
+input[type="range"].mss-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.25);
+}
+
+input[type="range"].mss-slider:hover::-webkit-slider-thumb {
+  background: var(--accent);
+}
+
+input[type="range"].mss-slider:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+input[type="range"].mss-slider:focus-visible {
+  border-radius: 6px;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

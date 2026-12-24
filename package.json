@@ -1,0 +1,20 @@
+{
+  "name": "movie-shadowing-studio",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Windows desktop app for English shadowing practice with local movies",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri",
+    "icon": "tauri icon assets/icon.png",
+    "frontend:dev": "npm --prefix frontend run dev",
+    "frontend:build": "npm --prefix frontend run build",
+    "frontend:test": "npm --prefix frontend run test",
+    "frontend:typecheck": "npm --prefix frontend run typecheck",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}
