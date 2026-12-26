@@ -1,0 +1,894 @@
+MOVIE SHADOWING STUDIO
+How the project was built from scratch until now (Milestone 2)
+==================================================
+
+This file tells the whole story in simple words:
+  PART 1 - Milestone 1: the foundation and video playback.
+  PART 2 - Milestone 2: subtitles.
+  PART 3 - Where the project is now.
+
+Short words used in this file:
+  - MPV: the video engine that decodes and shows movies.
+  - Tauri: the desktop shell. It shows a web page in a native Windows window
+    and lets the page call Rust functions.
+  - Rust: the backend language. It does files, database and MPV control.
+  - SQLite: a small local database stored in one file.
+  - JSON IPC: a message pipe. Rust sends a command, MPV sends an answer
+    and event messages.
+  - Command: a Rust function that the frontend can call by name.
+  - Event: a message that Rust sends to the frontend when something changes.
+  - Property: a value in MPV that the app can read, set and watch.
+  - HWND: a Windows window handle (an ID for a window).
+
+
+==================================================
+PART 1 - MILESTONE 1: FOUNDATION AND PLAYBACK
+==================================================
+
+The goal of Milestone 1 was a working Windows desktop app:
+import local movies, keep them in a local library, and play them inside
+the app window with MPV, with real controls.
+
+
+--------------------------------------------------
+PHASE A. INSPECT THE MACHINE
+--------------------------------------------------
+
+What I did:
+I checked the computer before I wrote any code.
+  - Windows 11 Pro, 64-bit.
+  - Node.js 22+ and npm 10+ were present.
+  - Rust and Cargo (1.101.0) were present, with the Visual Studio C++ build
+    tools and Windows SDK (VS 2019 Build Tools, MSVC 14.29).
+  - Python, FFmpeg (9.1) and Git were on PATH.
+  - The WebView2 runtime was present. Tauri needs it to show the web UI.
+  - MPV was NOT installed.
+The project folder was empty, so there was nothing to overwrite.
+
+What I learned:
+All build tools were ready. Only MPV had to be added.
+
+
+--------------------------------------------------
+PHASE B. CHOOSE HOW TO CONNECT MPV AND TAURI
+--------------------------------------------------
+
+What I did:
+I compared four ways to use MPV on Windows with Tauri:
+  1. A separate MPV window.
+  2. MPV as a managed child process inside the app window.
+  3. The libmpv library through Rust bindings.
+  4. MPV with JSON IPC for control only.
+
+I selected option 2: a managed mpv.exe child process that sends its picture
+into a window inside the Tauri window.
+How it works:
+  - The app starts mpv.exe once, lazily, when the first movie opens.
+  - The app controls MPV with JSON IPC over a Windows named pipe.
+  - The app gives MPV a child window handle with the option "--wid".
+    MPV then draws the video inside that child window.
+
+Why this way:
+  - It works on Windows and with Tauri.
+  - MPV does all decoding and subtitle drawing. We write no video code.
+  - If MPV crashes, the app stays alive.
+  - libmpv needs a DLL, extra build tools and more packaging work.
+
+Progress so far:
+The technical direction was fixed before any UI code existed.
+
+
+--------------------------------------------------
+PHASE C. GET MPV AND CREATE THE PROJECT
+--------------------------------------------------
+
+What I did:
+  - I wrote scripts/fetch-mpv.ps1.
+    It downloads the official 7-Zip standalone extractor and the shinchiro
+    MPV build (mpv-x86_64-20261210-git-afd386480c.7z, MPV v0.42).
+    It puts mpv.exe and d3dcompiler_43.dll into src-tauri/resources/mpv/.
+    mpv.exe is about 123 MB, above GitHub's 100 MB limit, so it is not
+    committed. The script fetches it again when needed.
+  - I wrote scripts/generate-icon.ps1 to make the app icon (assets/icon.png
+    and the Tauri icon set).
+  - I wrote scripts/create-test-media.ps1. It uses FFmpeg to make three small
+    sample videos: "Sample Movie.mp4" (30 s), "Sample Movie (MKV).mkv" (20 s)
+    and "Short Practice Clip.mp4" (12 s), plus "Not a movie.txt" to test
+    that bad files are rejected. The files go to test-media/ (git-ignored).
+  - I created the folder layout asked for in the task:
+      frontend/src/  components (layout, player, common), pages, hooks,
+                     services, stores, types, utils
+      src-tauri/src/ commands, services, state, main.rs, lib.rs, error.rs
+      database/migrations/
+      scripts/
+      README.md, .gitignore
+  - Dependencies:
+      Frontend: React 19, TypeScript 5.9, Vite 8, Tailwind CSS 4,
+                lucide-react (icons).
+      Backend: Tauri 2.13, rusqlite (SQLite bundled inside the app, WAL mode),
+               tauri-plugin-dialog (native file picker), windows-sys (Win32
+               calls), serde / serde_json (data conversion).
+
+Why this way:
+  - The task said: do not put all logic in App.tsx or main.rs.
+    So each job has its own folder and module.
+  - The task said: use no extra library without a reason.
+    React state and context were enough for state management.
+
+Progress so far:
+The empty project skeleton, the test media and the app icon were ready.
+The app had no features yet.
+
+
+--------------------------------------------------
+PHASE D. DATABASE (SQLITE)
+--------------------------------------------------
+
+What I did:
+  - I wrote database/migrations/0001_initial_schema.sql:
+      movies(id, title, file_path UNIQUE, duration_ms, file_size,
+             thumbnail_path, created_at, updated_at)
+      playback_progress(id, movie_id UNIQUE, position_ms, updated_at)
+        with a foreign key to movies(id) ON DELETE CASCADE
+      indexes on movies.created_at and playback_progress.updated_at
+      a CHECK that position_ms is never negative
+  - I wrote src-tauri/src/services/db.rs.
+    It embeds the migration SQL files into the program at compile time and
+    tracks the applied ones in a table schema_migrations(version, name,
+    applied_at).
+    The database file is movie_shadowing-studio.db in the app data folder
+    (C:\Users\<name>\AppData\Roaming\com.movieshadowing.studio\).
+    Foreign keys are switched on for every connection.
+    It opens WAL mode: fast, safe writes while the app reads.
+
+Why this way:
+  - Video files are never stored in SQLite. Only the path is stored.
+  - The foreign key with ON DELETE CASCADE means: removing a movie removes
+    its progress row too, but the original video file on disk is never
+    touched.
+
+Progress so far:
+The app could create its database and run migrations.
+
+
+--------------------------------------------------
+PHASE E. SETTINGS
+--------------------------------------------------
+
+What I did:
+  - I wrote src-tauri/src/services/settings.rs.
+    Settings are saved as JSON in settings.json in the app config folder.
+    Fields: theme, defaultPlaybackSpeed, lastOpenedMovieId, mpvPath
+    (optional custom mpv.exe), subtitleLanguage.
+    Rust normalizes values before saving (for example: the language code is
+    trimmed and made lower case).
+  - I added commands to read and save settings
+    (src-tauri/src/commands/settings.rs).
+
+Progress so far:
+The app had real settings, saved on disk. The subtitle language setting
+existed already, but no feature used it yet (this is used in Milestone 2).
+
+
+--------------------------------------------------
+PHASE F. LOCAL MOVIE IMPORT
+--------------------------------------------------
+
+What I did:
+  - I wrote src-tauri/src/services/media.rs.
+    It checks a chosen file:
+      - the path is valid, the file exists and is a file,
+      - the extension is one of MP4, MKV, AVI, MOV
+        (error codes: INVALID_PATH, FILE_NOT_FOUND, NOT_A_FILE,
+        UNSUPPORTED_FORMAT).
+    It reads movie data with FFprobe (duration, video size, codecs).
+    FFprobe and FFmpeg are optional: if they are missing, the thumbnail is
+    skipped and the duration is filled in later by MPV.
+    Thumbnails are made with FFmpeg and saved as JPEG in the app's
+    thumbnails/ folder. The original video is read only.
+  - I wrote src-tauri/src/services/library.rs.
+    Import = check the file, read its data, make a thumbnail, save the
+    movie row in SQLite. If the same path is imported twice, the app
+    reports "already in library".
+    Remove = delete the database row and the app-made thumbnail only.
+  - I wrote src-tauri/src/commands/movies.rs:
+      pick_movie_file: opens the native Windows file dialog with a video
+                       filter, then returns the chosen path.
+      import_movie, list_movies, get_movie, remove_movie.
+    Long work (FFprobe, FFmpeg, database) runs on a worker thread, not on
+    the UI thread.
+  - The frontend never sends free file paths or process commands to Rust.
+    Rust accepts only the safe, named commands.
+
+Progress so far:
+A user could pick a movie from disk, it was saved in the library with a
+thumbnail, and could be removed without touching the real file.
+
+
+--------------------------------------------------
+PHASE G. THE MPV PLAYER SERVICE
+--------------------------------------------------
+
+What I did (the hardest part of Milestone 1):
+I wrote src-tauri/src/services/mpv.rs, the MpvPlayer.
+
+1. Start:
+   The app finds mpv.exe in this order:
+     explicit path from Settings -> bundled resources/mpv/mpv.exe (release)
+     -> src-tauri/resources/mpv/mpv.exe (debug) -> mpv.exe on PATH.
+   It starts MPV with safe options:
+     --idle=yes           stay alive with no file
+     --no-config          ignore the user's MPV config
+     --input-ipc-server=\\.\pipe\<unique name>   the JSON IPC pipe
+     --input-default-bindings=no, --input-builtin-bindings=no   no MPV keys
+     --osc=no, --osd-level=0   no MPV on-screen controls
+     --keep-open=yes, --keep-open-pause=yes   hold the last frame at the end
+     --force-window=no
+     --resume-playback=no, --save-position-on-quit=no
+     --ytdl=no, --load-scripts=no
+     --hwdec=auto-safe    hardware decoding when possible
+     --wid=<window handle>  embed into our child window
+     plus a log file: <app data>/logs/mpv.log
+
+2. The IPC pipe client:
+   - The app opens the pipe and retries with a small delay until MPV has
+     created it.
+   - Then it sends get_property mpv-version. A good answer proves that the
+     link works (the handshake).
+   - Every request gets a unique request_id. A waiting caller waits on a
+     channel for the answer with that id. No sleep-based guessing.
+
+   PROBLEM 1: the pipe closed after the first request.
+   A normal (synchronous) Windows pipe handle cannot have a read pending
+   while another thread writes to it. MPV saw the client as disconnected.
+   FIX: the client now opens the pipe with FILE_FLAG_OVERLAPPED and uses
+   overlapped ReadFile / WriteFile on one handle with an event.
+   One reader thread collects the bytes into lines, turns each line into
+   JSON, and sends answers to waiting callers and MPV events to the player.
+
+3. Events:
+   The reader thread observes MPV properties and events:
+     pause, time-pos, duration, volume, speed, sub-visibility,
+     vo-configured, eof-reached, path, start-file, file-loaded, end-file
+     (in Milestone 2 also: track-list, sid).
+   It turns them into typed PlayerEvents for the app.
+   Time updates are limited to one every 100 ms while playing.
+   Seeks and pauses send an immediate update.
+
+   PROBLEM 2: the end of the movie was not noticed.
+   With --keep-open=yes, MPV v0.42 does not send end-file at the end.
+   FIX: the player watches the property eof-reached and emits
+   EndFile { reason: "eof" } when it becomes true.
+
+4. Methods of the player:
+   open(path, start_ms), toggle/pause, seek, set_speed, set_volume,
+   set_subtitle_visibility, get_property, dispose, and more.
+   open() loads the file and seeks to the saved start position.
+
+5. Clean stop:
+   On app exit the app saves progress, sends "quit" to MPV, waits for the
+   process, kills it if it does not exit, and closes the pipe.
+   A safety net in Drop kills the child if someone forgets.
+   If MPV exits by itself, the player sends an MpvExited event so the UI
+   can show an error.
+
+Progress so far:
+The app could start MPV, send commands, read answers, and receive events.
+The picture still went to an MPV window of its own until the next phase.
+
+
+--------------------------------------------------
+PHASE H. EMBED THE MPV PICTURE INSIDE THE APP WINDOW
+--------------------------------------------------
+
+What I did:
+  - I wrote src-tauri/src/services/embed.rs.
+    It creates a Win32 child window (the "container") inside the Tauri main
+    window and passes its handle to MPV as --wid.
+    MPV then creates its own drawing window inside the container.
+  - All Win32 window calls run on the Tauri main (GUI) thread through the
+    helper commands::on_main. Windows sends messages to the thread that
+    created a window. A worker thread that never processes messages would
+    deadlock. Also: the player lock is never held while calling the main
+    thread.
+  - The frontend hook useVideoBounds measures the video area (ResizeObserver
+    plus requestAnimationFrame), converts to real screen pixels and calls
+    player_set_bounds. The container gets exactly the video rectangle.
+
+  PROBLEM 3: the embedded picture was invisible.
+  WebView2 draws the web page through the desktop window manager. A native
+  child window placed BELOW WebView2 cannot be seen through the transparent
+  part of the page: the user sees the desktop behind the window instead.
+  FIX: the container stays at the TOP of the z-order, above WebView2.
+  Because the native surface now covers the page inside the video rectangle,
+  every HTML element in that rectangle would be hidden.
+  So the container is exactly the size of the video rectangle, and the
+  header, time bar and buttons live OUTSIDE that rectangle.
+
+  PROBLEM 4: HTML messages inside the video area ("Opening...", errors,
+  "Finished / Watch again") were under the native surface.
+  FIX: when one of these cards must show, the surface is hidden.
+  state::handle_mpv_event shows the container when MPV reports
+  vo-configured = true, and hides it on end of file, on error, when the MPV
+  process stops, and on player_close. "Watch again" shows it again.
+  So the loading backdrop, the error card and the finished card are HTML,
+  shown while the native surface is hidden.
+
+  PROBLEM 5: clicks on the video went to MPV, not to the web page.
+  So click-to-pause and double-click-to-fullscreen did not work.
+  FIX: I removed those handlers. Fullscreen is on the button and the F key.
+  In fullscreen the container fills the screen above the controls bar
+  (0, 0, 1920x985 at 1080p), so the controls stay visible and clickable.
+
+Progress so far:
+MPV played the movie inside the app window: header above, controls bar
+below, no separate MPV window.
+
+
+--------------------------------------------------
+PHASE I. APP STATE, PROGRESS SAVE, AND COMMANDS
+--------------------------------------------------
+
+What I did:
+  - I wrote src-tauri/src/state/mod.rs.
+    AppState holds the database, the settings store, the library and the
+    player slot (the MPV process and the container window).
+    handle_mpv_event receives every MPV event and:
+      - saves playback progress to SQLite (at most one write every 2 s while
+        playing, and always on pause, stop, end and app exit),
+      - shows or hides the video surface,
+      - forwards the event to the frontend as the Tauri event "player:event".
+    shutdown saves progress, stops MPV and destroys the surface window.
+  - PlayerStateDto is the full player state for the UI (movie, status,
+    position, duration, volume, speed, paused, subtitle visibility, video
+    ready, error ...).
+  - I wrote src-tauri/src/error.rs: one AppError type with a code and a
+    message, so the frontend gets clean, readable errors.
+  - In lib.rs I registered all commands and the app setup/shutdown hooks.
+
+Progress so far:
+One place (state) connected MPV events, the database and the UI.
+
+
+--------------------------------------------------
+PHASE J. THE FRONTEND
+--------------------------------------------------
+
+What I did:
+  - App shell with a dark, minimalist media-player look (Tailwind CSS 4
+    theme tokens: app, panel, surface, border, text, muted, faint, accent).
+    Sidebar navigation: Home, My Library, Practice, Vocabulary, Settings.
+    The Player page belongs to My Library, so Library stays highlighted.
+  - Stores (React context, no extra state library):
+      NavigationContext - current page, back to library.
+      SettingsContext   - loads and saves settings.
+      LibraryContext    - movie list, import, remove, refresh.
+      PlayerContext     - player state and all player actions.
+  - A typed service layer; pages never call Rust directly:
+      services/native.ts            the only place that calls invoke()
+      services/videoPlayerService.ts wraps all player calls
+      services/mediaService.ts      import/list/remove movies
+      services/databaseService.ts   library and progress
+      services/settingsService.ts   settings
+  - Hooks: useNavigation, useSettings, useLibrary, usePlayer,
+    useVideoBounds, usePlayerHotkeys (Space = pause, Left/Right = seek 5 s,
+    F = fullscreen, C = captions).
+  - Pages:
+      Home: welcome text, "Continue watching" card with Resume, "Recently
+            watched", Import Movie button, practice statistics with empty
+            states (no fake numbers).
+      My Library: empty state, movie list with thumbnails, duration,
+            progress, play and remove.
+      Player: video area (native MPV surface), title header, loading
+            backdrop, error card, finished card with "Watch again",
+            controls bar: seek bar, back 5 s, Play/Pause, forward 5 s,
+            mute, volume, speed list, subtitles, fullscreen.
+      Practice and Vocabulary: honest "later milestone" placeholder text.
+      Settings: theme, default playback speed, default subtitle language,
+            last opened movie (read only), MPV path (with Save path and
+            "Use auto-detect").
+  - PlayerContext reducer: applies player events (status, time, speed,
+    volume, pause, subtitle visibility, video ready, eof), and has the
+    actions openMovie, closePlayer, togglePause, seek, seekBy, setSpeed,
+    setVolume, adjustVolume, setSubtitleVisibility, toggleSubtitleVisibility,
+    setVideoBounds, setFullscreen.
+    Errors from actions move the player to an error state with a message.
+
+Progress so far:
+The full UI worked and controlled the real MPV player through the typed
+service layer.
+
+
+--------------------------------------------------
+PHASE K. TESTS AND FIXES
+--------------------------------------------------
+
+What I did:
+  - Rust tests (src-tauri/tests/):
+      database.rs  11 tests: init, migrations, insert, get, update progress,
+                   delete, persistence after reopen, and more.
+      embed_window.rs 1 test: create/move/show/destroy the Win32 container.
+      library.rs   9 tests: import MP4 and MKV, already-in-library, paths
+                   with spaces and non-English names, bad/missing files,
+                   remove keeps the original file.
+      mpv_playback.rs 6 tests with real MPV (--vo=null --ao=null): play,
+                   pause, seek, speed, volume, position, stop and dispose,
+                   end of file, missing file.
+      settings.rs  5 tests: defaults, save and load, normalization, bad data.
+    Test helpers in tests/common/mod.rs make small clips with FFmpeg and
+    wait for events or state changes (no fixed sleeps).
+  - Frontend tests (Vitest): format.ts (time and speed text) and library.ts
+    (sorting, filtering, progress helpers).
+
+  PROBLEM 6: the build ran out of memory.
+  On this machine, a normal cargo build of the big windows crate failed with
+  "memory allocation of N bytes failed".
+  FIX: build one job at a time with one codegen unit and no debug info:
+    CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+    RUSTFLAGS="-C codegen-units=1"
+  This kept the memory peak at about 2.1 GB.
+
+  PROBLEM 7: a type or test error was found by running the checks.
+  Each time I fixed the cause and ran the check again. I did not hide
+  failures.
+
+Progress so far:
+32 Rust tests and 16 frontend tests passed. Typecheck and production
+frontend build passed.
+
+
+--------------------------------------------------
+PHASE L. RUN THE APP AND CHECK BY HAND
+--------------------------------------------------
+
+What I did:
+I ran the debug app with the Vite dev server (127.0.0.1:1420) and used it
+like a user:
+  - The window opened with the dark UI. All five pages opened.
+  - Import wrote the movie to SQLite; it stayed after a restart. Remove
+    deleted only the library record.
+  - Play opened the Player page and MPV played inside the app window
+    (header above, controls below, no separate window).
+    A 4K HEVC HDR movie (Dune) played with hardware decoding (D3D11VA);
+    a 1080p H.264 clip played with software decoding.
+    The video was letterboxed inside the video area and stayed visible
+    while paused.
+  - Pause, play, seek, subtitle on/off, fullscreen on/off and resuming from
+    a saved position worked. Time and duration updated while playing.
+  - Fullscreen: window and surface filled 1920x1080, surface at
+    0,0,1920x985, controls bar visible and clickable. Exit fullscreen worked.
+  - Progress was saved to SQLite during play, on pause, on close and on
+    app exit. Home showed "Continue watching" with the saved position after
+    a restart.
+  - Closing the app exited cleanly (exit code 0), stopped mpv.exe and saved
+    the position.
+
+Not checked by hand in Milestone 1:
+  the speed list (the MPV speed change is tested), the finished screen and
+  the error card (the MPV side of EOF and a missing file are tested), and
+  the installed app from the installer.
+
+
+--------------------------------------------------
+PHASE M. RELEASE BUILD (INSTALLER)
+--------------------------------------------------
+
+What I did:
+I ran npm run build. It runs the Tauri CLI:
+Vite production build -> cargo build --release (with LTO, one codegen unit,
+CARGO_BUILD_JOBS=1 to keep memory low) -> NSIS installer.
+It took 6 minutes 08 seconds.
+  - Executable: src-tauri/target/release/movie-shadowing-studio.exe (4.8 MB),
+    frontend embedded inside it.
+  - Installer: src-tauri/target/release/bundle/nsis/
+    "Movie Shadowing Studio_0.1.0_x64-setup.exe" (35.41 MiB). It is a
+    per-user installer and downloads the WebView2 bootstrapper if needed.
+  - mpv.exe is copied to target/release/mpv/mpv.exe and included through
+    bundle.resources in tauri.conf.json (resources/mpv/mpv.exe -> mpv/mpv.exe).
+  - No compiler warnings.
+
+I launched the release exe by hand. It embedded the UI, found the bundled
+mpv.exe, resumed Dune at 4K HEVC HDR with hardware decode, paused, seeked,
+toggled subtitles, entered and exited fullscreen, closed cleanly and saved
+progress.
+The installer itself was not executed, so the installed layout is untested.
+
+
+--------------------------------------------------
+PHASE N. DOCUMENTATION AND FIRST COMMIT
+--------------------------------------------------
+
+What I did:
+I wrote README.md with: overview, status table, manual checks, technology
+stack, architecture, MPV integration and why it was chosen, packaging,
+database, settings, requirements, commands, low-memory note, build status,
+known issues, next steps.
+The Milestone 1 work is in one git commit: 898c035
+"Initialize Movie Shadowing Studio Milestone 1 foundation".
+The window is created transparent because the player needs a see-through
+window under MPV. Every other page paints an opaque background.
+
+Progress so far (end of Milestone 1):
+A working desktop app: import, library, settings, embedded MPV playback,
+progress memory, tests, release installer, docs.
+32 Rust tests and 16 frontend tests passed.
+
+
+==================================================
+PART 2 - MILESTONE 2: SUBTITLES
+==================================================
+
+Your request was: load SRT/ASS/VTT files and embedded tracks, let me pick
+the subtitle track, and use the default subtitle language setting.
+
+
+--------------------------------------------------
+STEP 2.1. READ THE EXISTING CODE
+--------------------------------------------------
+
+What I did:
+I read the MPV service, the player commands, the player state, the settings
+service, the player UI and the frontend data layer.
+
+Why:
+Before I add a feature, I must know how playback works today.
+The settings store already had "subtitle_language" (default "en"), but
+nothing used it.
+
+Progress so far:
+I knew the two parts to connect: MPV already knows the subtitle tracks of a
+movie, and Settings already stores a default subtitle language.
+
+
+--------------------------------------------------
+STEP 2.2. DESIGN THE SUBTITLE MODEL
+--------------------------------------------------
+
+What I did:
+I checked the MPV manual for the "track-list" property and fixed this design:
+  - The track list comes from MPV (track-list). It is the only source of truth.
+  - The user picks a track by setting the MPV property "sid" (subtitle track
+    id). "sid=no" turns subtitles off.
+  - An external subtitle file is added with the MPV command
+    "sub-add <path> select".
+  - The default language is applied after MPV reports "file-loaded", before
+    the app tells the UI that the movie is open.
+
+Why:
+If the app kept its own track copy, it could show a wrong state.
+Reading from MPV keeps the UI correct.
+
+Progress so far:
+I had a clear plan and knew what the UI needs: the track list and which
+track is selected.
+
+
+--------------------------------------------------
+STEP 2.3. WRITE THE SUBTITLE HELPER MODULE IN RUST
+--------------------------------------------------
+
+What I did:
+I created src-tauri/src/services/subtitles.rs:
+  - SubtitleTrack type: id, title, language, external flag, forced flag,
+    default flag, selected flag, file name, codec.
+  - parse_track_list: takes MPV's JSON list and keeps only subtitle tracks.
+  - language_matches: compares language codes. "en" matches "eng" and
+    "en-US". "zh" matches "zho" and "chi".
+  - pick_preferred_subtitle: chooses the best track for a language.
+    A non-forced track wins first, then a track marked default, then file
+    order.
+  - validate_subtitle_file: checks a file name and returns clean error codes
+    (INVALID_PATH, FILE_NOT_FOUND, NOT_A_FILE, UNSUPPORTED_FORMAT).
+
+Why:
+Good code has one place for rules. The MPV code, the commands and the tests
+then all use the same rules.
+
+Progress so far:
+The app had the rules for subtitles. Nothing called the module yet.
+
+
+--------------------------------------------------
+STEP 2.4. TEACH THE MPV SERVICE ABOUT SUBTITLES
+--------------------------------------------------
+
+What I did:
+I edited src-tauri/src/services/mpv.rs:
+  - New event "SubtitleTracks" and a "subtitle_tracks" field in the player
+    snapshot (the data the UI can ask for at any time).
+  - Tell MPV to watch two more properties: "track-list" and "sid".
+  - When MPV reports "track-list", the app stores the parsed tracks and
+    sends an event to the UI.
+  - When MPV reports a new "sid", a small worker reads "track-list" again
+    and sends the event.
+  - At "file-loaded", a worker reads the tracks, applies the default
+    language with pick_preferred_subtitle, and only then sends "Loaded".
+  - Four new methods: set_preferred_subtitle_language, subtitle_tracks,
+    select_subtitle, add_subtitle_file.
+
+Why:
+We do not guess which track is selected: we ask MPV.
+The order "apply the language, then send Loaded" stops a short flash of the
+wrong track in the UI.
+
+Progress so far:
+The player engine could list tracks, pick a track and load an external
+file. The rest of the app did not use it yet.
+
+
+--------------------------------------------------
+STEP 2.5. ADD THE TAURI COMMANDS
+--------------------------------------------------
+
+What I did:
+I edited src-tauri/src/commands/player.rs and registered the commands in
+src-tauri/src/lib.rs:
+  - player_select_subtitle(trackId): calls select_subtitle.
+  - player_add_subtitle(path): calls add_subtitle_file.
+  - pick_subtitle_file(): opens the native file dialog, filtered to
+    srt, ass, ssa, vtt, sub, starting in the folder of the open movie.
+  - In player_open, I pass the setting "subtitle_language" to the player
+    before the movie opens.
+
+Why:
+The UI needs safe, named doors to the backend.
+
+Progress so far:
+The frontend could ask for a file and pick a track. The default language
+setting now reaches the player when a movie opens.
+
+
+--------------------------------------------------
+STEP 2.6. SEND THE TRACKS TO THE UI IN THE PLAYER STATE
+--------------------------------------------------
+
+What I did:
+I added "subtitle_tracks" to PlayerStateDto in src-tauri/src/state/mod.rs,
+filled from the player snapshot.
+
+Why:
+When the Player page opens or reloads, it reads the player state. The track
+list must be inside that state.
+
+Progress so far:
+The backend side was complete. Every time a movie opens or the tracks
+change, the UI gets the full list.
+
+
+--------------------------------------------------
+STEP 2.7. ADD THE FRONTEND DATA LAYER
+--------------------------------------------------
+
+What I did:
+  - types/index.ts: SubtitleTrack type, "subtitleTracks" in PlayerState,
+    and a "subtitleTracks" player event.
+  - services/native.ts: three typed calls to the new commands.
+  - services/videoPlayerService.ts: three matching methods.
+
+Why:
+The frontend uses one typed layer for all native calls. Pages never call
+raw invoke.
+
+Progress so far:
+The UI code could read the tracks and call the new features with type
+safety.
+
+
+--------------------------------------------------
+STEP 2.8. UPDATE THE PLAYER STATE IN REACT
+--------------------------------------------------
+
+What I did:
+I edited frontend/src/stores/PlayerContext.tsx:
+  - State got "subtitleTracks" and "subtitleError".
+  - A new event case stores the track list from MPV.
+  - A new action sets or clears "subtitleError".
+  - Two new functions: selectSubtitleTrack(id or null) and addSubtitleFile().
+
+Why:
+A failed subtitle action must not stop the movie.
+Normal player errors move the player to an "error" screen. So subtitle
+errors get their own small message, and playback continues.
+
+Progress so far:
+The player state had the tracks and the two user actions. The controls
+still had to show them.
+
+
+--------------------------------------------------
+STEP 2.9. BUILD THE UI
+--------------------------------------------------
+
+What I did:
+  - PlayerControls.tsx:
+      * A "Subtitle track" list with "Off" and all tracks ("No subtitles"
+        when the movie has none).
+      * A "Load subtitle file..." button with a file-plus icon.
+      * A short error line above the controls.
+      * The Captions button is disabled when no track is selected or while
+        the player is busy.
+  - utils/subtitles.ts: languageName and trackDisplayName.
+    They turn "eng" into "English - Embedded" and a free subtitle file into
+    "English - Sample Movie.en.srt".
+  - SettingsPage.tsx: a clear hint for the default subtitle language, and
+    more languages (Arabic, Russian, Dutch, Polish, Turkish, Ukrainian,
+    Swedish, Hindi).
+
+Why:
+The list must show real, readable names. Tracks without a language show
+their file name or title.
+
+Progress so far:
+The user could see the track list, change the track, turn subtitles off,
+and load a subtitle file.
+
+
+--------------------------------------------------
+STEP 2.10. ADD A SAMPLE SUBTITLE FILE TO THE TEST MEDIA SCRIPT
+--------------------------------------------------
+
+What I did:
+I edited scripts/create-test-media.ps1. It now also creates
+"Sample Movie.en.srt" and "Sample Movie (MKV).en.vtt". I ran the script.
+
+Why:
+I needed a real external file to test the load button by hand.
+
+Progress so far:
+I had a test movie and two test subtitle files.
+
+
+--------------------------------------------------
+STEP 2.11. WRITE THE TESTS
+--------------------------------------------------
+
+What I did:
+  - src-tauri/tests/subtitles.rs with 6 tests:
+      * 4 fast tests: language matching, track ranking, track-list parsing,
+        file validation.
+      * 2 real-MPV tests. A helper builds an 8-second MKV with two embedded
+        tracks (English default, Arabic).
+        Test 1: default language "ar" selects Arabic, pick English by id,
+        turn off with "Off", invalid id is rejected.
+        Test 2: load an external SRT (with spaces and non-English letters in
+        the path), an ASS file and a VTT file. It also checks clean errors
+        for a missing file and a .txt file, while playback continues.
+  - frontend/src/utils/subtitles.test.ts with 5 tests for the labels.
+
+Why:
+A feature that is tested is a feature that truly works. I used real MPV,
+not a mock.
+
+Progress so far:
+The rules and the MPV behaviour were written as runnable tests.
+
+
+--------------------------------------------------
+STEP 2.12. RUN THE CHECKS AND FIX TWO PROBLEMS
+--------------------------------------------------
+
+What I did:
+  - Frontend typecheck failed: I had added "subtitleError" to the initial
+    state but forgot to add it to the PlayerUiState type.
+    FIX: added it to the type. Typecheck passed. Vitest: 21 of 21 pass.
+  - Rust tests: 37 passed, 1 failed. The failure was in my test, not in the
+    app. When subtitles are off, MPV reports "sid" as JSON false. I expected
+    null or "no".
+    FIX: changed the test assertion. All 38 tests passed.
+
+Why:
+I report what the checks show. A wrong test expectation is fixed in the
+test, not hidden.
+
+Progress so far:
+All automated checks were green: 38 Rust tests, 21 frontend tests,
+typecheck and build.
+
+
+--------------------------------------------------
+STEP 2.13. TEST THE APP BY HAND
+--------------------------------------------------
+
+What I did:
+I started the Vite dev server, launched the debug app, and used your Dune
+4K MKV:
+  1. Opened Dune from "Resume". The controls bar showed the list with
+     "English - Embedded". In the MPV log the default language "en" gave
+     track 1.
+  2. Expanded the list. It showed "Off", the 4 embedded tracks, and the
+     sibling .srt file that MPV loads automatically from the movie folder.
+  3. Pressed the Down key on the list. The value changed to
+     "English - English [SDH] - Embedded" and the MPV log showed
+     "Set property: sid=2". So the UI really changes the MPV track.
+  4. Clicked "Load subtitle file...". The dialog opened in the movie folder
+     with the "Subtitle files" filter. I picked
+     test-media/Sample Movie.en.srt. The MPV log showed "sub-add ... select",
+     the new track got sid=6, and the list showed
+     "English - Sample Movie.en.srt".
+  5. Went to Settings, set "Default subtitle language" to Spanish, and opened
+     Dune again. The MPV log showed "Set property: sid=3" at load, and the
+     list showed "Spanish - Embedded". So the setting really works.
+  6. Set the language back to English. While opening, the list showed "Off"
+     and all subtitle buttons were disabled. I closed the app cleanly.
+
+Why:
+Tests are not enough. The real app must work with a real movie.
+
+Progress so far:
+The feature was proven in the real app, not only in tests.
+Not seen by hand: ASS/VTT through the dialog, the "Off" entry in the list,
+and the error line for a bad file. The tests cover those.
+
+
+--------------------------------------------------
+STEP 2.14. FINISH THE DOCS AND VERSION
+--------------------------------------------------
+
+What I did:
+  - Updated README.md: status table, subtitle section, manual checks,
+    limitations, next steps.
+  - Raised the version to 0.2.0 in package.json, frontend/package.json,
+    src-tauri/Cargo.toml, src-tauri/tauri.conf.json, and the lock files.
+    Changed the sidebar text to "Milestone 2 - v0.2.0".
+  - Ran the final checks again: frontend typecheck, tests and build passed;
+    all 38 Rust tests passed; cargo build passed; no warnings.
+  - Stopped the dev server and the app. Removed temporary logs.
+  - Wrote Milestone-2-Subtitles-Steps.txt and then this file.
+
+Progress so far:
+The project is at Milestone 2 (v0.2.0). Everything after commit 898c035 is
+uncommitted, as you asked.
+
+
+==================================================
+PART 3 - WHERE THE PROJECT IS NOW
+==================================================
+
+What works now:
+  - Desktop app with Home, My Library, Player, Practice, Vocabulary, Settings.
+  - Import local movies (MP4, MKV, AVI, MOV) into SQLite. Originals are
+    never changed, moved or deleted.
+  - Embedded MPV playback: play, pause, seek, volume, speed, fullscreen,
+    progress memory, clean shutdown, hardware decoding.
+  - Subtitles: embedded tracks and external SRT/ASS/SSA/VTT/SUB files,
+    track list with "Off", hide/show, default subtitle language on open,
+    non-fatal subtitle error line.
+
+Tests right now:
+  - Rust: 38 tests pass (database 11, embed 1, library 9, mpv 6, settings 5,
+    subtitles 6).
+  - Frontend: 21 tests pass (format 10, library 6, subtitles 5).
+  - Typecheck and production frontend build pass.
+
+Files added for Milestone 2:
+  src-tauri/src/services/subtitles.rs
+  src-tauri/tests/subtitles.rs
+  frontend/src/utils/subtitles.ts
+  frontend/src/utils/subtitles.test.ts
+  Milestone-2-Subtitles-Steps.txt
+  Project-Build-History.txt (this file)
+
+What is not done yet:
+  - The chosen track and the external file are not saved per movie.
+  - No subtitle time shift, no sentence list, no A-B repeat.
+  - No shadowing, no vocabulary, no Python/Faster-Whisper voice feedback.
+  - The release installer is still from Milestone 1 (v0.1.0).
+    To build the v0.2.0 installer, run: npm run build
+
+Problems solved along the way (short list):
+  1. MPV pipe deadlocked with normal reads and writes.
+     Fixed with overlapped input/output.
+  2. End of movie was not detected with keep-open.
+     Fixed by watching eof-reached.
+  3. Embedded picture was invisible under WebView2.
+     Fixed by keeping the video window on top and sized to the video area.
+  4. HTML cards were hidden behind the video window.
+     Fixed by hiding the video window while a card shows.
+  5. Clicks on the video did not reach the page.
+     Fixed by removing click handlers and using buttons and keys.
+  6. Rust build ran out of memory.
+     Fixed with one job, one codegen unit and no debug info.
+  7. Milestone 2: a missing type field broke typecheck.
+     Fixed in PlayerUiState.
+  8. Milestone 2: MPV reports a turned-off sid as false, not as "no".
+     Fixed the test assertion.

@@ -1,8 +1,14 @@
 // Typed video player abstraction. React components use this service (through
 // PlayerContext), never the MPV implementation details directly.
 
-import type { PlayerEvent, PlayerState, VideoBounds } from "../types";
-import { nativeApi } from "./native";
+import type {
+  CinemaDisplay,
+  CinemaSubtitleStyle,
+  PlayerEvent,
+  PlayerState,
+  VideoBounds,
+} from "../types";
+import { nativeApi, type CinemaActivity } from "./native";
 
 export type PlaybackListener = (event: PlayerEvent) => void;
 
@@ -10,6 +16,7 @@ export class VideoPlayerService {
   private listeners = new Set<PlaybackListener>();
   private eventUnlisten: (() => void) | null = null;
   private subscribing: Promise<void> | null = null;
+  private cinemaWatchQueue: Promise<void> = Promise.resolve();
 
   private async ensureSubscribed(): Promise<void> {
     if (this.eventUnlisten) {
@@ -92,6 +99,76 @@ export class VideoPlayerService {
     await nativeApi.playerSetSubtitleVisibility(visible);
   }
 
+  /** Selects a subtitle track by id, or turns subtitles off with `null`. */
+  async selectSubtitle(trackId: number | null): Promise<void> {
+    await nativeApi.playerSelectSubtitle(trackId);
+  }
+
+  /** Selects an embedded/external audio track by MPV track id. */
+  async selectAudio(trackId: number): Promise<void> {
+    await nativeApi.playerSelectAudio(trackId);
+  }
+
+  /** Applies cinema subtitle appearance to MPV (drawn over the picture). */
+  async applyCinemaSubtitleStyle(style: CinemaSubtitleStyle): Promise<void> {
+    await nativeApi.playerSetCinemaSubtitleStyle(style);
+  }
+
+  /** Applies the cinema display mode (Fit, Fill Screen, Stretch, Zoom),
+   * pan offset and manual crop of encoded black borders through MPV. */
+  async applyCinemaDisplay(display: CinemaDisplay): Promise<void> {
+    await nativeApi.playerSetCinemaDisplay(display);
+  }
+
+  /** Enables or disables cursor activity events over the native video.
+   * Calls are serialized so fast mount/unmount/mount cycles (for example
+   * React StrictMode in development) always leave the watcher in the last
+   * requested state. */
+  async setCinemaMouseWatch(active: boolean): Promise<void> {
+    this.cinemaWatchQueue = this.cinemaWatchQueue
+      .then(() => nativeApi.cinemaMouseWatch(active))
+      .catch(() => undefined);
+    await this.cinemaWatchQueue;
+  }
+
+  /** Subscribes to mouse activity over the native video surface. */
+  async onCinemaActivity(handler: (activity: CinemaActivity) => void): Promise<() => void> {
+    return nativeApi.onCinemaActivity(handler);
+  }
+
+  /** Loads an external subtitle file (SRT, ASS, SSA, VTT, SUB) and selects it. */
+  async addSubtitleFile(path: string): Promise<void> {
+    await nativeApi.playerAddSubtitle(path);
+  }
+
+  /** Opens the subtitle file picker. Returns `null` when the user cancels. */
+  async pickSubtitleFile(): Promise<string | null> {
+    return nativeApi.pickSubtitleFile();
+  }
+
+  /**
+   * Arms the sentence-end auto-pause boundary in media milliseconds.
+   * `null` clears it. Returns the gate token reported in `pauseAtReached`.
+   */
+  async setPauseAt(targetMs: number | null): Promise<number> {
+    return nativeApi.playerSetPauseAt(targetMs);
+  }
+
+  /** Shifts MPV-drawn subtitles in seconds (positive = subtitles appear later). */
+  async setSubtitleDelay(seconds: number): Promise<void> {
+    await nativeApi.playerSetSubtitleDelay(seconds);
+  }
+
+  /** Re-reads the current external subtitle file from disk. */
+  async reloadSubtitle(): Promise<void> {
+    await nativeApi.playerReloadSubtitle();
+  }
+
+  /** Removes a subtitle track (external subtitle files added by the app). */
+  async removeSubtitle(trackId: number): Promise<void> {
+    await nativeApi.playerRemoveSubtitle(trackId);
+  }
+
   async getPosition(): Promise<number> {
     const state = await nativeApi.playerState();
     return state.positionMs;
@@ -108,6 +185,11 @@ export class VideoPlayerService {
 
   async setFullscreen(enabled: boolean): Promise<boolean> {
     return nativeApi.setFullscreen(enabled);
+  }
+
+  /** Hides or restores the native video surface for HTML dialogs over the video area. */
+  async setSurfaceVisible(visible: boolean): Promise<void> {
+    await nativeApi.playerSetSurfaceVisible(visible);
   }
 
   /** Removes listeners and stops the native player safely. */

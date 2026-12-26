@@ -12,14 +12,40 @@ pub struct Migration {
 
 /// Ordered list of migrations. SQL files live in `<repo>/database/migrations/`
 /// and are embedded into the binary at compile time.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial_schema",
-    sql: include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../database/migrations/0001_initial_schema.sql"
-    )),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial_schema",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../database/migrations/0001_initial_schema.sql"
+        )),
+    },
+    Migration {
+        version: 2,
+        name: "subtitles",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../database/migrations/0002_subtitles.sql"
+        )),
+    },
+    Migration {
+        version: 3,
+        name: "subtitle_discovery",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../database/migrations/0003_subtitle_discovery.sql"
+        )),
+    },
+];
+
+/// The subtitle file selected for a movie (managed download or imported file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedSubtitle {
+    pub file_path: String,
+    pub offset_ms: i64,
+    pub format: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +176,27 @@ impl Database {
         self.conn
             .lock()
             .map_err(|_| AppError::database("The database lock was poisoned."))
+    }
+
+    /// The last selected subtitle of a movie, when one is recorded.
+    pub fn get_selected_subtitle(&self, movie_id: i64) -> AppResult<Option<SelectedSubtitle>> {
+        let conn = self.lock()?;
+        let subtitle = conn
+            .query_row(
+                "SELECT file_path, offset_ms, format FROM subtitle_files \
+                 WHERE movie_id = ?1 AND selected = 1 \
+                 ORDER BY updated_at DESC, id DESC LIMIT 1",
+                params![movie_id],
+                |row| {
+                    Ok(SelectedSubtitle {
+                        file_path: row.get(0)?,
+                        offset_ms: row.get(1)?,
+                        format: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(subtitle)
     }
 
     /// Returns the versions recorded in `schema_migrations`.

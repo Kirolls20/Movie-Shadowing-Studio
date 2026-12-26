@@ -15,11 +15,19 @@ import { formatSpeed, nearestSpeed } from "../utils/format";
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const LANGUAGES = [
   { code: "en", label: "English" },
+  { code: "ar", label: "Arabic" },
   { code: "es", label: "Spanish" },
   { code: "fr", label: "French" },
   { code: "de", label: "German" },
   { code: "it", label: "Italian" },
   { code: "pt", label: "Portuguese" },
+  { code: "ru", label: "Russian" },
+  { code: "nl", label: "Dutch" },
+  { code: "pl", label: "Polish" },
+  { code: "tr", label: "Turkish" },
+  { code: "uk", label: "Ukrainian" },
+  { code: "sv", label: "Swedish" },
+  { code: "hi", label: "Hindi" },
   { code: "ja", label: "Japanese" },
   { code: "ko", label: "Korean" },
   { code: "zh", label: "Chinese" },
@@ -249,7 +257,7 @@ export function SettingsPage() {
 
           <FieldRow
             label="Default subtitle language"
-            hint="Preferred language for subtitles and future subtitle features."
+            hint="When a movie opens, a subtitle track in this language is selected if the movie has one (embedded or loaded external file). You can change the track in the player."
             htmlFor="setting-language"
           >
             <select
@@ -278,6 +286,348 @@ export function SettingsPage() {
                   : "None"}
             </div>
           </FieldRow>
+        </Section>
+
+        <Section
+          title="Study subtitles"
+          description="Appearance of the sentence study panel and how it behaves while you practice."
+        >
+          <FieldRow label="Font size" htmlFor="setting-subtitle-font-size" hint="Size of the subtitle text in the study panel, in pixels (11–30).">
+            <input
+              id="setting-subtitle-font-size"
+              type="range"
+              min={11}
+              max={30}
+              step={1}
+              value={settings.subtitleFontSize}
+              onChange={(event) => void change({ subtitleFontSize: Number(event.target.value) })}
+              className="w-full accent-[var(--accent)]"
+            />
+          </FieldRow>
+
+          <FieldRow label="Text color" htmlFor="setting-subtitle-text-color" hint="Color of the subtitle sentence text.">
+            <input
+              id="setting-subtitle-text-color"
+              type="color"
+              value={settings.subtitleTextColor}
+              onChange={(event) => void change({ subtitleTextColor: event.target.value })}
+              className="h-9 w-20 cursor-pointer rounded-lg border border-border bg-panel-2"
+            />
+          </FieldRow>
+
+          <FieldRow label="Active highlight" htmlFor="setting-subtitle-highlight" hint="Background color of the sentence that is playing now.">
+            <input
+              id="setting-subtitle-highlight"
+              type="color"
+              value={settings.subtitleHighlightColor}
+              onChange={(event) => void change({ subtitleHighlightColor: event.target.value })}
+              className="h-9 w-20 cursor-pointer rounded-lg border border-border bg-panel-2"
+            />
+          </FieldRow>
+
+          <FieldRow label="Panel opacity" htmlFor="setting-subtitle-opacity" hint={`Background opacity of the study panel (${Math.round(settings.subtitleBackgroundOpacity * 100)}%).`}>
+            <input
+              id="setting-subtitle-opacity"
+              type="range"
+              min={0.3}
+              max={1}
+              step={0.05}
+              value={settings.subtitleBackgroundOpacity}
+              onChange={(event) => void change({ subtitleBackgroundOpacity: Number(event.target.value) })}
+              className="w-full accent-[var(--accent)]"
+            />
+          </FieldRow>
+
+          <FieldRow label="Panel height" htmlFor="setting-subtitle-height" hint="Height of the study panel when it is at the bottom (140–600 px). On the right it sets the panel width.">
+            <input
+              id="setting-subtitle-height"
+              type="range"
+              min={140}
+              max={600}
+              step={10}
+              value={settings.subtitlePanelHeight}
+              onChange={(event) => void change({ subtitlePanelHeight: Number(event.target.value) })}
+              className="w-full accent-[var(--accent)]"
+            />
+          </FieldRow>
+
+          <FieldRow label="Panel position" htmlFor="setting-subtitle-position" hint="Place the study panel below the video or on its right side.">
+            <select
+              id="setting-subtitle-position"
+              className={selectClass}
+              value={settings.subtitlePanelPosition}
+              onChange={(event) =>
+                void change({ subtitlePanelPosition: event.target.value as AppSettings["subtitlePanelPosition"] })
+              }
+            >
+              <option value="bottom">Bottom</option>
+              <option value="right">Right</option>
+            </select>
+          </FieldRow>
+
+          <FieldRow label="Auto-scroll" htmlFor="setting-subtitle-autoscroll" hint="Keep the active sentence in view as playback moves through the subtitles.">
+            <label className="inline-flex items-center gap-2 text-sm text-text">
+              <input
+                id="setting-subtitle-autoscroll"
+                type="checkbox"
+                checked={settings.subtitleAutoScroll}
+                onChange={(event) => void change({ subtitleAutoScroll: event.target.checked })}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+              Scroll to the active sentence
+            </label>
+          </FieldRow>
+        </Section>
+
+        <Section
+          title="Subtitle display & practice"
+          description="Choose how subtitles appear while watching and how sentence practice starts."
+        >
+          <FieldRow
+            label="Subtitle presentation"
+            hint="Cinema Mode shows only the current subtitle without interrupting the movie. Learning Mode adds the sentence panel with previous, current and next sentences."
+            htmlFor="setting-subtitle-mode"
+          >
+            <select
+              id="setting-subtitle-mode"
+              className={selectClass}
+              value={settings.subtitleMode}
+              onChange={(event) =>
+                void change({ subtitleMode: event.target.value as AppSettings["subtitleMode"] })
+              }
+            >
+              <option value="cinema">Cinema Mode</option>
+              <option value="learning">Learning Mode</option>
+            </select>
+          </FieldRow>
+
+          <FieldRow
+            label="Learning panel visible"
+            hint="Show the sentence panel in Learning Mode. You can also hide and show it from the player header."
+            htmlFor="setting-subtitle-panel-visible"
+          >
+            <label className="inline-flex items-center gap-2 text-sm text-text">
+              <input
+                id="setting-subtitle-panel-visible"
+                type="checkbox"
+                checked={settings.subtitlePanelVisible}
+                onChange={(event) => void change({ subtitlePanelVisible: event.target.checked })}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+              Show the learning panel
+            </label>
+          </FieldRow>
+
+          <FieldRow
+            label="Default repetition behavior"
+            hint="The repetition mode used when sentence practice starts."
+            htmlFor="setting-default-repeat-mode"
+          >
+            <select
+              id="setting-default-repeat-mode"
+              className={selectClass}
+              value={settings.defaultSubtitlePlaybackMode}
+              onChange={(event) =>
+                void change({
+                  defaultSubtitlePlaybackMode: event.target
+                    .value as AppSettings["defaultSubtitlePlaybackMode"],
+                })
+              }
+            >
+              <option value="single">Single play</option>
+              <option value="repeat">Repeat until stopped</option>
+              <option value="repeatCount">Repeat a number of times</option>
+              <option value="continuous">Continuous (all sentences)</option>
+            </select>
+          </FieldRow>
+
+          <FieldRow
+            label="Default repetition count"
+            hint="Used by the Repeat N mode (2–10 plays)."
+            htmlFor="setting-default-repeat-count"
+          >
+            <select
+              id="setting-default-repeat-count"
+              className={selectClass}
+              value={settings.defaultRepeatCount}
+              onChange={(event) => void change({ defaultRepeatCount: Number(event.target.value) })}
+            >
+              {[2, 3, 4, 5, 6, 7, 8, 9, 10].map((count) => (
+                <option key={count} value={count}>
+                  {count} times
+                </option>
+              ))}
+            </select>
+          </FieldRow>
+        </Section>
+
+        <Section
+          title="Cinema Mode"
+          description="Cinema Mode is for pure movie watching. These preferences are also available in the player's subtitle appearance menu and are saved automatically."
+        >
+          <FieldRow label="Subtitle font size" htmlFor="setting-cinema-font-size" hint="24–90. MPV scales this to the video size.">
+            <input
+              id="setting-cinema-font-size"
+              type="range"
+              min={24}
+              max={90}
+              step={1}
+              value={settings.cinemaSubtitleFontSize}
+              onChange={(event) => void change({ cinemaSubtitleFontSize: Number(event.target.value) })}
+              className="w-full accent-[var(--accent)]"
+            />
+          </FieldRow>
+          <FieldRow label="Subtitle font family" htmlFor="setting-cinema-font-family">
+            <select
+              id="setting-cinema-font-family"
+              className={selectClass}
+              value={settings.cinemaSubtitleFontFamily}
+              onChange={(event) => void change({ cinemaSubtitleFontFamily: event.target.value })}
+            >
+              {["Segoe UI", "Arial", "Calibri", "Georgia", "Times New Roman", "Verdana", "Tahoma", "Trebuchet MS"].map(
+                (family) => (
+                  <option key={family} value={family}>
+                    {family}
+                  </option>
+                ),
+              )}
+            </select>
+          </FieldRow>
+          <FieldRow label="Subtitle text color" htmlFor="setting-cinema-text-color">
+            <input
+              id="setting-cinema-text-color"
+              type="color"
+              value={settings.cinemaSubtitleTextColor}
+              onChange={(event) => void change({ cinemaSubtitleTextColor: event.target.value })}
+              className="h-9 w-20 cursor-pointer rounded-lg border border-border bg-panel-2"
+            />
+          </FieldRow>
+          <FieldRow
+            label="Subtitle background opacity"
+            htmlFor="setting-cinema-bg-opacity"
+            hint={`${Math.round(settings.cinemaSubtitleBackgroundOpacity * 100)}% translucent dark box behind subtitle text.`}
+          >
+            <input
+              id="setting-cinema-bg-opacity"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.cinemaSubtitleBackgroundOpacity}
+              onChange={(event) =>
+                void change({ cinemaSubtitleBackgroundOpacity: Number(event.target.value) })
+              }
+              className="w-full accent-[var(--accent)]"
+            />
+          </FieldRow>
+          <FieldRow
+            label="Subtitle vertical position"
+            htmlFor="setting-cinema-vertical"
+            hint={`${settings.cinemaSubtitleVerticalPosition}% above the bottom edge of the picture (0–40%).`}
+          >
+            <input
+              id="setting-cinema-vertical"
+              type="range"
+              min={0}
+              max={40}
+              step={1}
+              value={settings.cinemaSubtitleVerticalPosition}
+              onChange={(event) =>
+                void change({ cinemaSubtitleVerticalPosition: Number(event.target.value) })
+              }
+              className="w-full accent-[var(--accent)]"
+            />
+          </FieldRow>
+          <FieldRow
+            label="Subtitle maximum width"
+            htmlFor="setting-cinema-max-width"
+            hint={`Long subtitles wrap inside ${settings.cinemaSubtitleMaxWidth}% of the picture width (40–100%).`}
+          >
+            <input
+              id="setting-cinema-max-width"
+              type="range"
+              min={40}
+              max={100}
+              step={1}
+              value={settings.cinemaSubtitleMaxWidth}
+              onChange={(event) => void change({ cinemaSubtitleMaxWidth: Number(event.target.value) })}
+              className="w-full accent-[var(--accent)]"
+            />
+          </FieldRow>
+        </Section>
+
+        <Section
+          title="Cinema playback & window"
+          description="Default seek distance, volume memory and what happens when the window is minimized. The last normal window size is restored on startup."
+        >
+          <FieldRow
+            label="Seek interval"
+            htmlFor="setting-seek-step"
+            hint="Distance for the Left/Right arrow keys and the skip buttons in the player."
+          >
+            <select
+              id="setting-seek-step"
+              className={selectClass}
+              value={settings.seekStepSeconds}
+              onChange={(event) => void change({ seekStepSeconds: Number(event.target.value) })}
+            >
+              {[1, 2, 3, 5, 10, 15, 30].map((seconds) => (
+                <option key={seconds} value={seconds}>
+                  {seconds} seconds
+                </option>
+              ))}
+            </select>
+          </FieldRow>
+          <FieldRow
+            label="When minimized"
+            hint="Choose whether minimizing the window pauses the movie or keeps it playing."
+            htmlFor="setting-pause-on-minimize"
+          >
+            <label className="inline-flex items-center gap-2 text-sm text-text">
+              <input
+                id="setting-pause-on-minimize"
+                type="checkbox"
+                checked={settings.pauseOnMinimize}
+                onChange={(event) => void change({ pauseOnMinimize: event.target.checked })}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+              Pause playback when minimized
+            </label>
+          </FieldRow>
+          <FieldRow
+            label="Volume"
+            hint="The last volume used in the player is remembered and restored when a movie opens."
+          >
+            <div className="flex h-9 items-center rounded-lg border border-border bg-panel-2 px-2.5 text-sm text-muted">
+              {Math.round(settings.volume)}%
+            </div>
+          </FieldRow>
+        </Section>
+
+        <Section
+          title="Keyboard shortcuts"
+          description="Shortcuts work on the player page when focus is not in a text field."
+        >
+          <dl className="grid grid-cols-1 gap-x-8 gap-y-1.5 text-xs sm:grid-cols-2">
+            {[
+              ["Space / K", "Play or pause (sentence practice in Learning Mode)"],
+              ["Left / Right", "Seek by the configured interval (previous/next sentence in Learning Mode)"],
+              ["Up / Down", "Volume up / down"],
+              ["M", "Mute or unmute"],
+              ["F", "Toggle fullscreen"],
+              ["Double-click video", "Toggle fullscreen (Cinema Mode)"],
+              ["C", "Show or hide subtitles"],
+              ["Escape", "Close the cinema menu, then exit fullscreen (return to playback in Learning Mode)"],
+              ["Enter / R", "Replay selected sentence / toggle repeat (Learning Mode)"],
+            ].map(([key, action]) => (
+              <div key={key} className="flex items-center gap-3">
+                <dt className="w-28 shrink-0 rounded border border-border bg-panel-2 px-2 py-0.5 font-mono text-[11px] text-text">
+                  {key}
+                </dt>
+                <dd className="text-muted">{action}</dd>
+              </div>
+            ))}
+          </dl>
         </Section>
 
         <Section

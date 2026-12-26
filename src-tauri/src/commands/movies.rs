@@ -67,7 +67,7 @@ pub async fn remove_movie(app: AppHandle, id: i64) -> AppResult<()> {
         }
 
         // Stop playback if this movie is the one currently open.
-        let player = {
+        let (player, hwnd) = {
             let mut slot = lock_player(&state);
             if slot.movie_id == Some(id) {
                 let player = slot.player.clone();
@@ -77,15 +77,17 @@ pub async fn remove_movie(app: AppHandle, id: i64) -> AppResult<()> {
                 slot.last_position_ms = 0;
                 slot.duration_ms = None;
                 slot.last_error = None;
-                if let Some(hwnd) = slot.container_hwnd {
-                    crate::services::embed::set_visible(hwnd, false);
-                    slot.container_visible = false;
-                }
-                player
+                slot.container_visible = false;
+                (player, slot.container_hwnd)
             } else {
-                None
+                (None, None)
             }
         };
+        if let Some(hwnd) = hwnd {
+            let _ = crate::commands::on_main(&app, move || {
+                crate::services::embed::set_visible(hwnd, false)
+            });
+        }
         if let Some(player) = player {
             let _ = player.stop();
         }

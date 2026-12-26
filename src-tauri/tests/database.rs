@@ -9,7 +9,7 @@ fn temp_db_path(dir: &tempfile::TempDir) -> std::path::PathBuf {
 fn initializes_database_and_runs_migrations() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(temp_db_path(&dir)).unwrap();
-    assert_eq!(db.applied_migrations().unwrap(), vec![1]);
+    assert_eq!(db.applied_migrations().unwrap(), vec![1, 2, 3]);
     assert!(db.list_library().unwrap().is_empty());
 }
 
@@ -19,11 +19,11 @@ fn migrations_are_not_reapplied_on_reopen() {
     let path = temp_db_path(&dir);
     {
         let db = Database::open(&path).unwrap();
-        assert_eq!(db.applied_migrations().unwrap(), vec![1]);
+        assert_eq!(db.applied_migrations().unwrap(), vec![1, 2, 3]);
     }
     {
         let db = Database::open(&path).unwrap();
-        assert_eq!(db.applied_migrations().unwrap(), vec![1]);
+        assert_eq!(db.applied_migrations().unwrap(), vec![1, 2, 3]);
     }
 }
 

@@ -1,10 +1,16 @@
-use super::blocking;
+use super::{blocking, on_main};
 use crate::error::{AppError, AppResult};
 use crate::services::embed::{create_child_container, set_bounds, set_visible};
-use crate::services::mpv::{locate_mpv, MpvPlayer, SpawnOptions};
-use crate::state::{lock_player, lock_settings, AppState, PlayerStateDto};
+use crate::services::mpv::{
+    locate_mpv, CinemaDisplay, CinemaSubtitleStyle, MpvPlayer, SpawnOptions,
+};
+use crate::services::settings::AppSettings;
+use crate::state::{
+    lock_player, lock_settings, persist_current_volume, AppState, PlayerStateDto,
+};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
 
 fn resolve_mpv_for_app(app: &AppHandle, configured: Option<&str>) -> AppResult<PathBuf> {
     let resource_dir = app.path().resource_dir().ok();
@@ -15,9 +21,14 @@ fn resolve_mpv_for_app(app: &AppHandle, configured: Option<&str>) -> AppResult<P
 }
 
 /// Returns the app-owned child window that hosts the MPV video surface.
+/// The window is created on the GUI thread, and the player lock is not held
+/// while waiting for the GUI thread.
 fn ensure_container(app: &AppHandle, state: &AppState) -> AppResult<isize> {
-    let mut slot = lock_player(state);
-    if let Some(hwnd) = slot.container_hwnd {
+    let (existing, pending_bounds) = {
+        let slot = lock_player(state);
+        (slot.container_hwnd, slot.pending_bounds)
+    };
+    if let Some(hwnd) = existing {
         return Ok(hwnd);
     }
     let window = app
@@ -29,12 +40,47 @@ fn ensure_container(app: &AppHandle, state: &AppState) -> AppResult<isize> {
         ))
     })?;
     let parent = hwnd.0 as isize;
-    let container = create_child_container(parent)?;
-    if let Some((x, y, width, height)) = slot.pending_bounds {
-        set_bounds(container, x, y, width, height);
+    let container = on_main(app, move || create_child_container(parent))??;
+    if let Some((x, y, width, height)) = pending_bounds {
+        on_main(app, move || set_bounds(container, x, y, width, height))?;
     }
-    slot.container_hwnd = Some(container);
+    lock_player(state).container_hwnd = Some(container);
     Ok(container)
+}
+
+/// Builds the MPV subtitle style from Settings and the current video rectangle.
+/// MPV sizes subtitles relative to a 720p reference canvas, so the horizontal
+/// margin is scaled the same way to keep the chosen maximum width consistent.
+fn cinema_style(
+    settings: &AppSettings,
+    bounds: Option<(i32, i32, i32, i32)>,
+) -> (CinemaSubtitleStyle, i64) {
+    let (_, _, width, height) = bounds.unwrap_or((0, 0, 1280, 720));
+    let width = width.max(1) as f64;
+    let height = height.max(1) as f64;
+    let max_width = settings.cinema_subtitle_max_width.clamp(40, 100) as f64;
+    let margin_ref = (width * (100.0 - max_width) / 200.0 * (720.0 / height)).round() as i64;
+    let style = CinemaSubtitleStyle {
+        font_family: settings.cinema_subtitle_font_family.clone(),
+        font_size: settings.cinema_subtitle_font_size as f64,
+        text_color: settings.cinema_subtitle_text_color.clone(),
+        background_opacity: settings.cinema_subtitle_background_opacity,
+        vertical_position: settings.cinema_subtitle_vertical_position as f64,
+        max_width: settings.cinema_subtitle_max_width,
+    };
+    (style, margin_ref.clamp(0, 2000))
+}
+
+/// Builds the Cinema display geometry from persisted settings.
+fn cinema_display(settings: &AppSettings) -> CinemaDisplay {
+    CinemaDisplay {
+        mode: settings.cinema_display_mode.clone(),
+        zoom_percent: settings.cinema_zoom_percent as f64,
+        pan_x_percent: settings.cinema_pan_x_percent as f64,
+        pan_y_percent: settings.cinema_pan_y_percent as f64,
+        crop_top_percent: settings.cinema_crop_top_percent as f64,
+        crop_bottom_percent: settings.cinema_crop_bottom_percent as f64,
+    }
 }
 
 fn with_player<T, F>(state: &AppState, action: F) -> AppResult<T>
@@ -143,17 +189,36 @@ pub async fn player_open(app: AppHandle, movie_id: i64) -> AppResult<PlayerState
             }
         }
 
-        set_visible(container, true);
-        lock_player(&state).container_visible = true;
-
+        // The surface stays hidden while the page shows its "Opening…"
+        // overlay. `state::handle_mpv_event` shows it when MPV reports a
+        // configured video output.
         let open_result = (|| -> AppResult<()> {
             player.set_speed(settings.default_playback_speed)?;
+            let _ = player.set_volume(settings.volume);
+            // Apply the cinema subtitle appearance before the first frame so
+            // subtitles never flash with MPV's default look.
+            let bounds = lock_player(&state).pending_bounds;
+            let (style, margin) = cinema_style(&settings, bounds);
+            let _ = player.apply_cinema_subtitle_style(&style, margin);
+            // Apply the saved display mode before the first frame. A manual
+            // crop is re-applied once the file is loaded (when the source
+            // video dimensions are known).
+            let _ = player.apply_cinema_display(&cinema_display(&settings));
+            // Applies the default subtitle language when the file loads.
+            player.set_preferred_subtitle_language(Some(settings.subtitle_language.clone()));
+            // Restore the subtitle selected for this movie in the last session.
+            match state.db.get_selected_subtitle(movie_id) {
+                Ok(Some(selected)) => {
+                    player.set_pending_subtitle(Some(selected.file_path), selected.offset_ms)
+                }
+                _ => player.set_pending_subtitle(None, 0),
+            }
             player.open(&movie.file_path, start_ms)
         })();
         if let Err(error) = open_result {
+            let _ = on_main(&app, move || set_visible(container, false));
             let mut slot = lock_player(&state);
             slot.last_error = Some(error.message.clone());
-            set_visible(container, false);
             slot.container_visible = false;
             return Err(error);
         }
@@ -169,7 +234,7 @@ pub async fn player_open(app: AppHandle, movie_id: i64) -> AppResult<PlayerState
 pub async fn player_close(app: AppHandle) -> AppResult<()> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let (player, movie_id, position) = {
+        let (player, movie_id, position, hwnd) = {
             let mut slot = lock_player(&state);
             let movie_id = slot.movie_id.take();
             let position = slot.last_position_ms;
@@ -180,18 +245,20 @@ pub async fn player_close(app: AppHandle) -> AppResult<()> {
             slot.last_error = None;
             slot.last_position_ms = 0;
             slot.last_saved_at = None;
-            if let Some(hwnd) = slot.container_hwnd {
-                set_visible(hwnd, false);
-                slot.container_visible = false;
-            }
-            (player, movie_id, position)
+            let hwnd = slot.container_hwnd;
+            (player, movie_id, position, hwnd)
         };
+        if let Some(hwnd) = hwnd {
+            let _ = on_main(&app, move || set_visible(hwnd, false));
+            lock_player(&state).container_visible = false;
+        }
         if let Some(id) = movie_id {
             if position > 0 {
                 let _ = state.db.upsert_progress(id, position);
             }
         }
         if let Some(player) = player {
+            persist_current_volume(&state);
             let _ = player.stop();
         }
         Ok(())
@@ -258,11 +325,155 @@ pub async fn player_set_volume(app: AppHandle, volume: f64) -> AppResult<()> {
     .await
 }
 
+/// Selects an audio track by MPV track id. Playback continues without a seek.
+#[tauri::command]
+pub async fn player_select_audio(app: AppHandle, track_id: i64) -> AppResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        with_player(&state, |player| player.select_audio(track_id))
+    })
+    .await
+}
+
+/// Applies the Cinema display mode (Fit, Fill Screen, Stretch, Zoom), pan
+/// offset and manual crop of encoded black borders to the running player.
+/// Playback continues without pausing or seeking.
+#[tauri::command]
+pub async fn player_set_cinema_display(app: AppHandle, display: CinemaDisplay) -> AppResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        with_player(&state, |player| player.apply_cinema_display(&display))
+    })
+    .await
+}
+
+/// Applies cinema subtitle appearance (font, size, color, box, position,
+/// maximum width) to the running MPV player.
+#[tauri::command]
+pub async fn player_set_cinema_subtitle_style(
+    app: AppHandle,
+    style: CinemaSubtitleStyle,
+) -> AppResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let bounds = lock_player(&state).pending_bounds;
+        let (_, _, width, height) = bounds.unwrap_or((0, 0, 1280, 720));
+        let width = width.max(1) as f64;
+        let height = height.max(1) as f64;
+        let max_width = style.max_width.clamp(40, 100) as f64;
+        let margin_ref =
+            (width * (100.0 - max_width) / 200.0 * (720.0 / height)).round() as i64;
+        with_player(&state, |player| {
+            player.apply_cinema_subtitle_style(&style, margin_ref.clamp(0, 2000))
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn player_set_subtitle_visibility(app: AppHandle, visible: bool) -> AppResult<()> {
     blocking(move || {
         let state = app.state::<AppState>();
         with_player(&state, |player| player.set_subtitle_visibility(visible))
+    })
+    .await
+}
+
+/// Selects a subtitle track by MPV track id and shows subtitles.
+/// `None` turns subtitles off.
+#[tauri::command]
+pub async fn player_select_subtitle(app: AppHandle, track_id: Option<i64>) -> AppResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        with_player(&state, |player| player.select_subtitle(track_id))
+    })
+    .await
+}
+
+/// Loads an external subtitle file (SRT, ASS, SSA, VTT, SUB) into the running
+/// player and selects it. Only existing subtitle files are accepted.
+#[tauri::command]
+pub async fn player_add_subtitle(app: AppHandle, path: String) -> AppResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        with_player(&state, |player| player.add_subtitle_file(&path))
+    })
+    .await
+}
+
+/// Arms (or clears, with `null`) the automatic pause boundary in media
+/// milliseconds. Playback pauses when the MPV position reaches the boundary.
+/// Returns the gate token that is reported in the `pauseAtReached` event
+/// (0 when the gate is cleared or no player is running).
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+pub async fn player_set_pause_at(app: AppHandle, target_ms: Option<i64>) -> AppResult<u64> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let player = lock_player(&state).player.clone();
+        Ok(match player {
+            Some(player) => player.set_pause_at(target_ms),
+            None => 0,
+        })
+    })
+    .await
+}
+
+/// Shifts the subtitles that MPV draws in the video (in seconds; positive
+/// values show subtitles later).
+#[tauri::command]
+pub async fn player_set_subtitle_delay(app: AppHandle, seconds: f64) -> AppResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        with_player(&state, |player| player.set_subtitle_delay(seconds))
+    })
+    .await
+}
+
+/// Re-reads the current external subtitle file from disk.
+#[tauri::command]
+pub async fn player_reload_subtitle(app: AppHandle) -> AppResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        with_player(&state, |player| player.reload_subtitle())
+    })
+    .await
+}
+
+/// Removes a subtitle track from the running player (external files).
+#[tauri::command]
+pub async fn player_remove_subtitle(app: AppHandle, track_id: i64) -> AppResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        with_player(&state, |player| player.remove_subtitle(track_id))
+    })
+    .await
+}
+
+/// Opens the native file picker for subtitle files. It starts in the folder of
+/// the movie that is currently open, when there is one.
+#[tauri::command]
+pub async fn pick_subtitle_file(app: AppHandle) -> AppResult<Option<String>> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let start_dir = lock_player(&state)
+            .file_path
+            .as_ref()
+            .and_then(|path| Path::new(path).parent().map(|dir| dir.to_path_buf()));
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_title("Load a subtitle file")
+            .add_filter("Subtitle files", &["srt", "ass", "ssa", "vtt", "sub"]);
+        if let Some(dir) = start_dir {
+            if dir.is_dir() {
+                dialog = dialog.set_directory(dir);
+            }
+        }
+        let picked = dialog.blocking_pick_file();
+        Ok(picked
+            .and_then(|file| file.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned()))
     })
     .await
 }
@@ -280,11 +491,24 @@ pub async fn player_set_bounds(
 ) -> AppResult<()> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let mut slot = lock_player(&state);
-        slot.pending_bounds = Some((x, y, width, height));
-        if let Some(hwnd) = slot.container_hwnd {
-            set_bounds(hwnd, x, y, width, height);
+        let hwnd = {
+            let mut slot = lock_player(&state);
+            slot.pending_bounds = Some((x, y, width, height));
+            slot.container_hwnd
+        };
+        if let Some(hwnd) = hwnd {
+            on_main(&app, move || set_bounds(hwnd, x, y, width, height))?;
         }
+        Ok(())
+    })
+    .await
+}
+
+/// Hides or restores the MPV surface while an HTML dialog covers the video area.
+#[tauri::command]
+pub async fn player_set_surface_visible(app: AppHandle, visible: bool) -> AppResult<()> {
+    blocking(move || {
+        crate::state::set_surface_suppressed(&app, !visible);
         Ok(())
     })
     .await

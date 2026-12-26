@@ -1,12 +1,20 @@
 //! Native video surface for MPV.
 //!
-//! The app creates a child window inside the Tauri main window. The child
-//! window is placed at the bottom of the z-order, below WebView2. The WebView
-//! is transparent, and the player page leaves a transparent "hole" over the
-//! video area, so the MPV picture shows through while all UI (controls,
-//! overlays) stays on top in React.
+//! The app creates a child window inside the Tauri main window and MPV creates
+//! its own rendering window inside it (`--wid`).
 //!
-//! MPV creates its own rendering window inside this container (`--wid`).
+//! The window is kept at the TOP of the z-order, above WebView2. WebView2 in
+//! windowed mode composes through DWM against the top-level window, so its
+//! transparent pixels show the desktop behind the window, never a sibling
+//! child window placed below it. A surface below WebView2 is therefore
+//! invisible. The window is sized to exactly the video rectangle reported by
+//! the player page, so the picture appears inside the layout while every HTML
+//! control (header, seek bar, buttons) stays outside that rectangle.
+//!
+//! Because the native surface covers the WebView inside the video rectangle,
+//! HTML overlays (loading, error, finished) are only visible while the surface
+//! is hidden. The surface is shown when MPV reports a configured video output
+//! and hidden again on end of file, errors and when the movie closes.
 
 use crate::error::{AppError, AppResult};
 
@@ -16,8 +24,8 @@ mod platform {
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow, HWND_BOTTOM, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, SW_HIDE, WS_CHILD, WS_CLIPCHILDREN,
+        CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPCHILDREN,
         WS_CLIPSIBLINGS,
     };
 
@@ -53,11 +61,11 @@ mod platform {
                 "Could not create the embedded video window.",
             ));
         }
-        // Keep the surface below WebView2 and hidden until a movie opens.
+        // Keep the surface above WebView2 and hidden until a picture is ready.
         unsafe {
             SetWindowPos(
                 hwnd,
-                HWND_BOTTOM,
+                HWND_TOP,
                 0,
                 0,
                 16,
@@ -69,12 +77,12 @@ mod platform {
     }
 
     /// Moves and resizes the surface (physical pixels, relative to the client
-    /// area of the main window) and keeps it at the bottom of the z-order.
+    /// area of the main window) and keeps it above WebView2.
     pub fn set_bounds(hwnd: isize, x: i32, y: i32, width: i32, height: i32) {
         unsafe {
             SetWindowPos(
                 hwnd as HWND,
-                HWND_BOTTOM,
+                HWND_TOP,
                 x,
                 y,
                 width.max(1),
@@ -90,14 +98,13 @@ mod platform {
             if visible {
                 SetWindowPos(
                     hwnd as HWND,
-                    HWND_BOTTOM,
+                    HWND_TOP,
                     0,
                     0,
                     0,
                     0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
                 );
-                ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE);
             } else {
                 ShowWindow(hwnd as HWND, SW_HIDE);
             }

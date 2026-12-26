@@ -1,4 +1,5 @@
 import { Clock, Film, Play, Upload } from "lucide-react";
+import { useEffect } from "react";
 import { Button } from "../components/common/Button";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorNote } from "../components/common/ErrorNote";
@@ -22,9 +23,14 @@ function StatTile({ label, value, hint }: { label: string; value: string; hint: 
 
 export function HomePage() {
   const { navigate, openPlayer } = useNavigation();
-  const { movies, loading, importing, importWithDialog, error, clearError } = useLibrary();
+  const { movies, loading, importing, importWithDialog, refresh, error, clearError } = useLibrary();
   const inProgress = continueWatching(movies);
   const recent = recentlyWatched(movies);
+
+  // Playback updates progress in SQLite; reload it when this page is shown.
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
   return (
     <div className="h-full overflow-y-auto">

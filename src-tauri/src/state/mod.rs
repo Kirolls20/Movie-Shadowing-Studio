@@ -1,6 +1,8 @@
 use crate::services::db::Database;
 use crate::services::mpv::{MpvPlayer, MpvSnapshot, PlayerEvent};
+use crate::services::pybackend::PythonBackend;
 use crate::services::settings::{AppSettings, SettingsStore};
+use crate::services::subtitles::{AudioTrack, SubtitleTrack};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,6 +11,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const EVENT_PLAYER: &str = "player:event";
 pub const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_millis(2000);
+pub const VOLUME_SAVE_INTERVAL: Duration = Duration::from_millis(600);
 
 /// State owned by the Rust side for the MPV player and video surface.
 #[derive(Default)]
@@ -25,6 +28,10 @@ pub struct PlayerSlot {
     pub last_error: Option<String>,
     pub container_hwnd: Option<isize>,
     pub container_visible: bool,
+    /// True while an HTML modal/overlay must be visible over the video area
+    /// (for example the Find Subtitles dialog).
+    pub surface_suppressed: bool,
+    pub last_volume_save: Option<Instant>,
     pub pending_bounds: Option<(i32, i32, i32, i32)>,
 }
 
@@ -37,6 +44,8 @@ pub struct AppState {
     pub logs_dir: PathBuf,
     pub db_path: PathBuf,
     pub player: Mutex<PlayerSlot>,
+    /// Python (FastAPI) sidecar for subtitle parsing and persistence.
+    pub py_backend: PythonBackend,
 }
 
 /// Player state returned to the frontend.
@@ -57,6 +66,8 @@ pub struct PlayerStateDto {
     pub speed: f64,
     pub paused: bool,
     pub subtitle_visible: bool,
+    pub subtitle_tracks: Vec<SubtitleTrack>,
+    pub audio_tracks: Vec<AudioTrack>,
     pub video_ready: bool,
     pub error: Option<String>,
 }
@@ -105,6 +116,8 @@ impl AppState {
             speed: snapshot.speed,
             paused: snapshot.paused,
             subtitle_visible: snapshot.subtitle_visible,
+            subtitle_tracks: snapshot.subtitle_tracks.clone(),
+            audio_tracks: snapshot.audio_tracks.clone(),
             video_ready: snapshot.video_ready,
             error: slot.last_error.clone(),
         }
@@ -153,6 +166,18 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
         }
         PlayerEvent::Paused { paused: true } => {
             save_progress_now(&state);
+            persist_current_volume(&state);
+        }
+        PlayerEvent::Paused { paused: false } => {
+            // Covers resuming playback and "Watch again" after the end of the
+            // movie, where the surface was hidden to show the HTML overlay.
+            if surface_should_show(&state) {
+                set_surface_visible(app, true);
+            }
+        }
+        PlayerEvent::VideoReady { ready } => {
+            let show = *ready && surface_should_show(&state);
+            set_surface_visible(app, show);
         }
         PlayerEvent::Loaded { duration_ms, .. } => {
             apply_duration(&state, *duration_ms);
@@ -161,6 +186,9 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
             apply_duration(&state, Some(*duration_ms));
         }
         PlayerEvent::EndFile { reason } => {
+            // Hide the native picture so the page can show its overlays
+            // (finished card, error card) in the video area.
+            set_surface_visible(app, false);
             let (movie_id, position, duration) = {
                 let slot = lock_player(&state);
                 (slot.movie_id, slot.last_position_ms, slot.duration_ms)
@@ -178,7 +206,24 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
                 }
             }
         }
+        PlayerEvent::Volume { volume } => {
+            let due = {
+                let mut slot = lock_player(&state);
+                let due = slot.movie_id.is_some()
+                    && slot
+                        .last_volume_save
+                        .map_or(true, |at| at.elapsed() >= VOLUME_SAVE_INTERVAL);
+                if due {
+                    slot.last_volume_save = Some(Instant::now());
+                }
+                due
+            };
+            if due {
+                persist_volume(&state, *volume);
+            }
+        }
         PlayerEvent::MpvExited { .. } => {
+            set_surface_visible(app, false);
             let mut slot = lock_player(&state);
             slot.player = None;
             slot.last_error = Some(
@@ -187,11 +232,60 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
             );
         }
         PlayerEvent::Error { message } => {
+            set_surface_visible(app, false);
             lock_player(&state).last_error = Some(message.clone());
         }
         _ => {}
     }
     let _ = app.emit(EVENT_PLAYER, event);
+}
+
+/// True when a movie is open and MPV has a picture to show (video output
+/// configured and not at the end of the file).
+fn surface_should_show(state: &AppState) -> bool {
+    let slot = lock_player(state);
+    if slot.surface_suppressed || slot.movie_id.is_none() || slot.last_error.is_some() {
+        return false;
+    }
+    slot.player
+        .as_ref()
+        .map(|player| {
+            let snapshot = player.snapshot();
+            snapshot.video_ready && !snapshot.ended
+        })
+        .unwrap_or(false)
+}
+
+/// Hides the MPV surface while an HTML dialog covers the video area, then
+/// restores it when the dialog closes.
+pub fn set_surface_suppressed(app: &AppHandle, suppressed: bool) {
+    let state = app.state::<AppState>();
+    {
+        let mut slot = lock_player(&state);
+        slot.surface_suppressed = suppressed;
+    }
+    let show = !suppressed && surface_should_show(&state);
+    set_surface_visible(app, show);
+}
+
+/// Shows or hides the native video surface. Runs the Win32 call on the GUI
+/// thread. Called from the MPV reader thread and must not be called while the
+/// player lock is held.
+fn set_surface_visible(app: &AppHandle, visible: bool) {
+    let state = app.state::<AppState>();
+    let hwnd = {
+        let mut slot = lock_player(&state);
+        if slot.container_visible == visible {
+            return;
+        }
+        slot.container_visible = visible;
+        slot.container_hwnd
+    };
+    if let Some(hwnd) = hwnd {
+        let _ = crate::commands::on_main(app, move || {
+            crate::services::embed::set_visible(hwnd, visible)
+        });
+    }
 }
 
 fn apply_duration(state: &AppState, duration_ms: Option<i64>) {
@@ -205,6 +299,70 @@ fn apply_duration(state: &AppState, duration_ms: Option<i64>) {
     if let (Some(id), Some(duration_ms)) = (movie_id, duration_ms) {
         let _ = state.db.set_duration(id, duration_ms);
     }
+}
+
+fn persist_volume(state: &AppState, volume: f64) {
+    if !volume.is_finite() || volume <= 0.5 {
+        // Mute is a temporary session state; keep the last audible volume as
+        // the saved preference so the next movie starts with sound.
+        return;
+    }
+    let volume = volume.clamp(0.0, 100.0);
+    let mut current = lock_settings(state);
+    if (current.volume - volume).abs() < 0.5 {
+        return;
+    }
+    current.volume = volume;
+    let snapshot = current.clone();
+    let _ = state.settings_store.save(&snapshot);
+}
+
+/// Saves the current MPV volume to the settings file (used on pause, close
+/// and app exit so the last slider position is not lost between throttled saves).
+pub fn persist_current_volume(state: &AppState) {
+    let volume = {
+        let slot = lock_player(state);
+        slot.player
+            .as_ref()
+            .map(|player| player.snapshot().volume)
+    };
+    if let Some(volume) = volume.filter(|value| *value > 0.5) {
+        let changed = {
+            let current = lock_settings(state);
+            (current.volume - volume.clamp(0.0, 100.0)).abs() >= 0.5
+        };
+        if changed {
+            persist_volume(state, volume);
+        }
+    }
+}
+
+/// Saves the last normal window size and maximized flag so the next start
+/// reopens with the same window layout.
+pub fn save_window_preferences(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    let mut current = lock_settings(&state);
+    current.window_maximized = maximized;
+    if !maximized {
+        if let Ok(size) = window.inner_size() {
+            let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+            let width = (size.width as f64 / scale).round() as u32;
+            let height = (size.height as f64 / scale).round() as u32;
+            if width >= 800 && height >= 500 {
+                current.window_width = width;
+                current.window_height = height;
+            }
+        }
+    }
+    let snapshot = current.clone();
+    let _ = state.settings_store.save(&snapshot);
 }
 
 fn save_progress_now(state: &AppState) {
@@ -241,9 +399,12 @@ pub fn shutdown(app: &AppHandle) {
         }
     }
     if let Some(player) = player {
+        persist_volume(&state, player.snapshot().volume);
         player.dispose();
     }
     if let Some(hwnd) = hwnd {
         crate::services::embed::destroy(hwnd);
     }
+    crate::commands::cinema::stop_mouse_watch();
+    state.py_backend.stop();
 }

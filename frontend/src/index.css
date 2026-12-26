@@ -146,3 +146,50 @@ input[type="range"].mss-slider:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* Cinema Mode sliders: a thin white bar over the dark control surface. */
+input[type="range"].cinema-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].cinema-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.88) var(--range-progress, 0%),
+    rgba(255, 255, 255, 0.16) var(--range-progress, 0%)
+  );
+}
+
+input[type="range"].cinema-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  transition: transform 120ms ease;
+}
+
+input[type="range"].cinema-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+input[type="range"].cinema-slider:focus-visible {
+  outline: none;
+}
+
+input[type="range"].cinema-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.28);
+}
+
+input[type="range"].cinema-slider:disabled {
+  cursor: default;
+  opacity: 0.4;
+}

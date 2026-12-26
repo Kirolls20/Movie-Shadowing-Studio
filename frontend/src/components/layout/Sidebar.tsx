@@ -52,7 +52,7 @@ export function Sidebar() {
       <div className="px-4 py-4 text-[11px] leading-relaxed text-faint">
         Local playback with MPV
         <br />
-        Milestone 1 · v0.1.0
+        Milestone 2 · v0.2.0
       </div>
     </aside>
   );

@@ -11,14 +11,16 @@
 
 use crate::error::{AppError, AppResult};
 use crate::services::media::find_executable_on_path;
-use serde::Serialize;
+use crate::services::subtitles::{
+    parse_audio_tracks, parse_track_list, pick_preferred_subtitle, validate_subtitle_file,
+    AudioTrack, SubtitleTrack,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::thread::{self, JoinHandle};
@@ -33,8 +35,23 @@ const SPEED_MAX: f64 = 4.0;
 const VOLUME_MIN: f64 = 0.0;
 const VOLUME_MAX: f64 = 100.0;
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Returns a six digit upper-case RGB hex string from `#rgb` or `#rrggbb`.
+fn normalize_mpv_hex(value: &str) -> Option<String> {
+    let raw = value.trim().trim_start_matches('#').to_ascii_uppercase();
+    let hex = if raw.len() == 3 {
+        raw.chars().flat_map(|c| [c, c]).collect::<String>()
+    } else {
+        raw
+    };
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(hex)
+    } else {
+        None
+    }
 }
 
 /// Events sent to the rest of the application (and to the frontend).
@@ -49,6 +66,11 @@ pub enum PlayerEvent {
     Volume { volume: f64 },
     Speed { speed: f64 },
     SubtitleVisibility { visible: bool },
+    SubtitleTracks { tracks: Vec<SubtitleTrack> },
+    AudioTracks { tracks: Vec<AudioTrack> },
+    /// Playback was paused automatically at the armed boundary (end of a
+    /// subtitle sentence). `token` identifies the gate that fired.
+    PauseAtReached { token: u64, position_ms: i64 },
     VideoReady { ready: bool },
     EndFile { reason: String },
     MpvExited { code: Option<i32> },
@@ -66,6 +88,10 @@ pub struct MpvSnapshot {
     pub volume: f64,
     pub speed: f64,
     pub subtitle_visible: bool,
+    /// Subtitle tracks of the loaded file (embedded and external).
+    pub subtitle_tracks: Vec<SubtitleTrack>,
+    /// Audio tracks of the loaded file (embedded and external).
+    pub audio_tracks: Vec<AudioTrack>,
     pub video_ready: bool,
     pub ended: bool,
     pub path: Option<String>,
@@ -82,10 +108,86 @@ impl Default for MpvSnapshot {
             volume: 100.0,
             speed: 1.0,
             subtitle_visible: true,
+            subtitle_tracks: Vec::new(),
+            audio_tracks: Vec::new(),
             video_ready: false,
             ended: false,
             path: None,
             alive: false,
+        }
+    }
+}
+
+/// Style preferences for cinema subtitles drawn by MPV over the video.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CinemaSubtitleStyle {
+    pub font_family: String,
+    pub font_size: f64,
+    pub text_color: String,
+    pub background_opacity: f64,
+    /// Distance of the subtitle baseline from the bottom of the picture, in percent.
+    pub vertical_position: f64,
+    /// Maximum subtitle width as a percentage of the video width (40 - 100).
+    pub max_width: u32,
+}
+
+/// Video display preferences for Cinema Mode, applied through MPV's own
+/// scaling, pan-scan, zoom and crop properties.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CinemaDisplay {
+    /// "fit" (complete original frame), "fill" (crop to fill), "stretch"
+    /// (non-uniform fill) or "zoom" (magnify with aspect ratio kept).
+    pub mode: String,
+    /// Zoom magnification in percent (100 - 300) for Zoom mode.
+    pub zoom_percent: f64,
+    /// Horizontal pan in percent (-100 - 100) for Zoom mode.
+    pub pan_x_percent: f64,
+    /// Vertical pan in percent (-100 - 100) for Zoom mode.
+    pub pan_y_percent: f64,
+    /// Manual crop of black borders encoded in the video: top percent (0 - 30).
+    pub crop_top_percent: f64,
+    /// Manual crop of black borders encoded in the video: bottom percent (0 - 30).
+    pub crop_bottom_percent: f64,
+}
+
+impl Default for CinemaDisplay {
+    fn default() -> Self {
+        Self {
+            mode: "fit".to_string(),
+            zoom_percent: 100.0,
+            pan_x_percent: 0.0,
+            pan_y_percent: 0.0,
+            crop_top_percent: 0.0,
+            crop_bottom_percent: 0.0,
+        }
+    }
+}
+
+impl CinemaDisplay {
+    /// Clamps values so bad input cannot reach MPV.
+    pub fn normalized(self) -> Self {
+        let mode = match self.mode.trim() {
+            "fill" => "fill",
+            "stretch" => "stretch",
+            "zoom" => "zoom",
+            _ => "fit",
+        };
+        let clean = |value: f64, fallback: f64, min: f64, max: f64| {
+            if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                fallback
+            }
+        };
+        Self {
+            mode: mode.to_string(),
+            zoom_percent: clean(self.zoom_percent, 100.0, 100.0, 300.0),
+            pan_x_percent: clean(self.pan_x_percent, 0.0, -100.0, 100.0),
+            pan_y_percent: clean(self.pan_y_percent, 0.0, -100.0, 100.0),
+            crop_top_percent: clean(self.crop_top_percent, 0.0, 0.0, 30.0),
+            crop_bottom_percent: clean(self.crop_bottom_percent, 0.0, 0.0, 30.0),
         }
     }
 }
@@ -115,8 +217,274 @@ impl Default for SpawnOptions {
 
 type PendingMap = Arc<Mutex<HashMap<u64, Sender<Result<Value, String>>>>>;
 
+// ---------------------------------------------------------------------------
+// Named-pipe transport
+// ---------------------------------------------------------------------------
+//
+// MPV serves its JSON IPC on a message-mode named pipe and does its own
+// reads/writes with overlapped I/O. A synchronous client handle cannot keep a
+// read pending while another thread writes: Windows serializes synchronous
+// operations on the same pipe, and MPV sees the client as disconnected.
+// The client therefore opens the pipe with FILE_FLAG_OVERLAPPED and uses
+// OVERLAPPED ReadFile / WriteFile on one handle (a pending read from the
+// reader thread and a write from a command thread can then coexist).
+
+#[cfg(windows)]
+mod transport {
+    use super::*;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, GENERIC_READ, GENERIC_WRITE, ERROR_IO_PENDING, HANDLE,
+        INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+
+    fn os_error(code: u32) -> String {
+        std::io::Error::from_raw_os_error(code as i32).to_string()
+    }
+
+    /// Manual-reset event used by overlapped operations.
+    pub struct PipeEvent(HANDLE);
+
+    // The event handle is owned by PipeEvent and only used on the thread that
+    // created it.
+    unsafe impl Send for PipeEvent {}
+
+    impl PipeEvent {
+        pub fn new() -> Result<Self, String> {
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if event.is_null() {
+                return Err(format!(
+                    "Could not create a pipe event: {}",
+                    os_error(unsafe { GetLastError() })
+                ));
+            }
+            Ok(Self(event))
+        }
+    }
+
+    impl Drop for PipeEvent {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    struct IoState {
+        handle: HANDLE,
+        closed: bool,
+    }
+
+    pub struct Pipe {
+        io: Mutex<IoState>,
+        raw_handle: AtomicIsize,
+        closing: AtomicBool,
+    }
+
+    // The Win32 handle is owned by Pipe and all access is synchronized.
+    unsafe impl Send for Pipe {}
+    unsafe impl Sync for Pipe {}
+
+    impl Pipe {
+        /// Opens the pipe, retrying until MPV has created it or `timeout` ends.
+        pub fn open(pipe_path: &str, timeout: Duration) -> Result<Self, String> {
+            let wide: Vec<u16> = pipe_path
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let deadline = Instant::now() + timeout;
+            loop {
+                let handle = unsafe {
+                    CreateFileW(
+                        wide.as_ptr(),
+                        GENERIC_READ | GENERIC_WRITE,
+                        0,
+                        std::ptr::null(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if handle != INVALID_HANDLE_VALUE {
+                    return Ok(Self {
+                        io: Mutex::new(IoState {
+                            handle,
+                            closed: false,
+                        }),
+                        raw_handle: AtomicIsize::new(handle as isize),
+                        closing: AtomicBool::new(false),
+                    });
+                }
+                let error = unsafe { GetLastError() };
+                // The pipe appears as soon as MPV finishes starting.
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "Could not connect to the MPV control pipe: {}",
+                        os_error(error)
+                    ));
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
+
+        pub fn is_closing(&self) -> bool {
+            self.closing.load(Ordering::SeqCst)
+        }
+
+        /// Writes all bytes with an overlapped WriteFile that owns the writer
+        /// lock for its whole duration, so no write overlaps another.
+        pub fn write_all(&self, data: &[u8]) -> Result<(), String> {
+            let io = lock(&self.io);
+            if io.closed || self.is_closing() {
+                return Err("The MPV IPC pipe is closed.".to_string());
+            }
+            let event = PipeEvent::new()?;
+            let mut offset = 0usize;
+            while offset < data.len() {
+                let chunk = &data[offset..];
+                let mut overlapped = OVERLAPPED::default();
+                overlapped.hEvent = event.0;
+                let mut written: u32 = 0;
+                let ok = unsafe {
+                    WriteFile(
+                        io.handle,
+                        chunk.as_ptr(),
+                        chunk.len() as u32,
+                        &mut written,
+                        &mut overlapped,
+                    )
+                };
+                if ok != 0 {
+                    if written == 0 {
+                        return Err(
+                            "Could not write to the MPV IPC pipe: no bytes were written."
+                                .to_string(),
+                        );
+                    }
+                    offset += written as usize;
+                    continue;
+                }
+                let error = unsafe { GetLastError() };
+                if error != ERROR_IO_PENDING {
+                    return Err(format!(
+                        "Could not write to the MPV IPC pipe: {}",
+                        os_error(error)
+                    ));
+                }
+                unsafe { WaitForSingleObject(event.0, INFINITE) };
+                let ok = unsafe { GetOverlappedResult(io.handle, &overlapped, &mut written, 1) };
+                if ok == 0 {
+                    let error = unsafe { GetLastError() };
+                    return Err(format!(
+                        "Could not write to the MPV IPC pipe: {}",
+                        os_error(error)
+                    ));
+                }
+                offset += written as usize;
+            }
+            Ok(())
+        }
+
+        /// Reads the next available bytes. Returns `Ok(0)` when the pipe ends
+        /// cleanly and `Err` for any failure (including a cancelled read).
+        pub fn read(&self, buffer: &mut [u8], event: &PipeEvent) -> Result<usize, u32> {
+            let handle = {
+                let io = lock(&self.io);
+                if io.closed {
+                    return Err(0);
+                }
+                io.handle
+            };
+            let mut overlapped = OVERLAPPED::default();
+            overlapped.hEvent = event.0;
+            let mut read: u32 = 0;
+            let ok = unsafe {
+                ReadFile(
+                    handle,
+                    buffer.as_mut_ptr(),
+                    buffer.len() as u32,
+                    &mut read,
+                    &mut overlapped,
+                )
+            };
+            if ok != 0 {
+                return Ok(read as usize);
+            }
+            let error = unsafe { GetLastError() };
+            if error != ERROR_IO_PENDING {
+                return Err(error);
+            }
+            unsafe { WaitForSingleObject(event.0, INFINITE) };
+            let ok = unsafe { GetOverlappedResult(handle, &overlapped, &mut read, 1) };
+            if ok != 0 {
+                Ok(read as usize)
+            } else {
+                Err(unsafe { GetLastError() })
+            }
+        }
+
+        /// Cancels in-flight I/O so a blocked reader thread can wake up.
+        pub fn cancel(&self) {
+            let raw = self.raw_handle.load(Ordering::SeqCst);
+            if raw != 0 {
+                unsafe { CancelIoEx(raw as HANDLE, std::ptr::null()) };
+            }
+        }
+
+        /// Blocks new writes; called before cancelling I/O during close.
+        pub fn begin_close(&self) {
+            self.closing.store(true, Ordering::SeqCst);
+        }
+
+        /// Closes the handle once. Safe to call more than once.
+        pub fn close(&self) {
+            let mut io = lock(&self.io);
+            if !io.closed {
+                io.closed = true;
+                self.raw_handle.store(0, Ordering::SeqCst);
+                unsafe { CloseHandle(io.handle) };
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod transport {
+    use super::*;
+
+    pub struct PipeEvent;
+
+    impl PipeEvent {
+        pub fn new() -> Result<Self, String> {
+            Err("MPV JSON IPC is supported on Windows only.".to_string())
+        }
+    }
+
+    pub struct Pipe;
+
+    impl Pipe {
+        pub fn open(_pipe_path: &str, _timeout: Duration) -> Result<Self, String> {
+            Err("MPV JSON IPC is supported on Windows only.".to_string())
+        }
+        pub fn is_closing(&self) -> bool {
+            true
+        }
+        pub fn write_all(&self, _data: &[u8]) -> Result<(), String> {
+            Err("MPV JSON IPC is supported on Windows only.".to_string())
+        }
+        pub fn read(&self, _buffer: &mut [u8], _event: &PipeEvent) -> Result<usize, u32> {
+            Err(0)
+        }
+        pub fn cancel(&self) {}
+        pub fn begin_close(&self) {}
+        pub fn close(&self) {}
+    }
+}
+
 struct Ipc {
-    writer: Mutex<Option<File>>,
+    pipe: Arc<transport::Pipe>,
     pending: PendingMap,
     next_id: AtomicU64,
     closed: Arc<AtomicBool>,
@@ -131,73 +499,28 @@ impl Ipc {
         on_disconnect: impl FnOnce() + Send + 'static,
     ) -> Result<Arc<Ipc>, String> {
         let pipe_path = format!(r"\\.\pipe\{pipe_name}");
-        let deadline = Instant::now() + timeout;
-        let mut last_error: Option<std::io::Error> = None;
-        let file = loop {
-            match OpenOptions::new().read(true).write(true).open(&pipe_path) {
-                Ok(file) => break file,
-                Err(error) => {
-                    last_error = Some(error);
-                    // The pipe appears as soon as MPV finishes starting.
-                    if Instant::now() >= deadline {
-                        return Err(format!(
-                            "Could not connect to the MPV control pipe: {}",
-                            last_error.map(|e| e.to_string()).unwrap_or_default()
-                        ));
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-            }
-        };
-        let writer_file = file
-            .try_clone()
-            .map_err(|e| format!("Could not clone the MPV pipe handle: {e}"))?;
-        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
-        let closed = Arc::new(AtomicBool::new(false));
-        let reader_pending = pending.clone();
-        let reader_closed = closed.clone();
-        let reader = thread::spawn(move || {
-            let reader = BufReader::new(file);
-            for line in reader.lines() {
-                let line = match line {
-                    Ok(line) => line,
-                    Err(_) => break,
-                };
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let message: Value = match serde_json::from_str(&line) {
-                    Ok(value) => value,
-                    Err(_) => continue,
-                };
-                if let Some(request_id) = message.get("request_id").and_then(Value::as_u64) {
-                    let waiter = lock(&reader_pending).remove(&request_id);
-                    if let Some(waiter) = waiter {
-                        let _ = waiter.send(Ok(message));
-                    }
-                } else if let Some(event) = message.get("event").and_then(Value::as_str) {
-                    if event == "log-message" {
-                        continue;
-                    }
-                    on_message(message);
-                }
-            }
-            reader_closed.store(true, Ordering::SeqCst);
-            {
-                let mut pending = lock(&reader_pending);
-                for (_, waiter) in pending.drain() {
-                    let _ = waiter.send(Err("The MPV IPC connection closed.".to_string()));
-                }
-            }
-            on_disconnect();
-        });
-        Ok(Arc::new(Ipc {
-            writer: Mutex::new(Some(writer_file)),
-            pending,
+        let pipe = Arc::new(transport::Pipe::open(&pipe_path, timeout)?);
+        let ipc = Arc::new(Ipc {
+            pipe: pipe.clone(),
+            pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
-            closed,
-            reader: Mutex::new(Some(reader)),
-        }))
+            closed: Arc::new(AtomicBool::new(false)),
+            reader: Mutex::new(None),
+        });
+        let reader_ipc = ipc.clone();
+        let spawned = thread::Builder::new()
+            .name("mpv-ipc-reader".into())
+            .spawn(move || reader_loop(reader_ipc, on_message, on_disconnect));
+        match spawned {
+            Ok(handle) => {
+                *lock(&ipc.reader) = Some(handle);
+                Ok(ipc)
+            }
+            Err(error) => {
+                pipe.close();
+                Err(format!("Could not start the MPV IPC reader thread: {error}"))
+            }
+        }
     }
 
     fn is_closed(&self) -> bool {
@@ -205,16 +528,12 @@ impl Ipc {
     }
 
     fn send(&self, payload: &Value) -> Result<(), String> {
-        let mut guard = lock(&self.writer);
-        let writer = guard
-            .as_mut()
-            .ok_or_else(|| "The MPV IPC writer is closed.".to_string())?;
+        if self.is_closed() {
+            return Err("The MPV IPC connection is closed.".to_string());
+        }
         let mut line = payload.to_string();
         line.push('\n');
-        writer
-            .write_all(line.as_bytes())
-            .and_then(|_| writer.flush())
-            .map_err(|e| format!("Could not write to the MPV IPC pipe: {e}"))
+        self.pipe.write_all(line.as_bytes())
     }
 
     /// Sends a request and waits for the response with the same request_id.
@@ -254,28 +573,110 @@ impl Ipc {
         }
     }
 
-    /// Drops the writer handle and waits for the reader thread to finish.
+    /// Blocks new requests, cancels pending I/O and waits for the reader
+    /// thread to finish. Safe to call more than once.
     fn close(&self) {
-        lock(&self.writer).take();
+        self.pipe.begin_close();
+        self.pipe.cancel();
         let handle = lock(&self.reader).take();
         if let Some(handle) = handle {
             let _ = handle.join();
         }
+        self.pipe.close();
     }
+}
+
+/// Reader thread: turns pipe bytes into JSON lines, routes responses to the
+/// waiting request and forwards MPV events.
+fn reader_loop(ipc: Arc<Ipc>, on_message: impl Fn(Value), on_disconnect: impl FnOnce()) {
+    if let Ok(event) = transport::PipeEvent::new() {
+        let mut buffer = [0u8; 8192];
+        let mut pending_bytes: Vec<u8> = Vec::new();
+        loop {
+            if ipc.pipe.is_closing() {
+                break;
+            }
+            match ipc.pipe.read(&mut buffer, &event) {
+                Ok(0) => break,
+                Ok(count) => {
+                    pending_bytes.extend_from_slice(&buffer[..count]);
+                    while let Some(position) = pending_bytes.iter().position(|byte| *byte == b'\n') {
+                        let line: Vec<u8> = pending_bytes.drain(..=position).collect();
+                        let text = String::from_utf8_lossy(&line);
+                        let trimmed = text.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
+                            continue;
+                        };
+                        if let Some(request_id) = message.get("request_id").and_then(Value::as_u64) {
+                            let waiter = lock(&ipc.pending).remove(&request_id);
+                            if let Some(waiter) = waiter {
+                                let _ = waiter.send(Ok(message));
+                            }
+                        } else if let Some(event) = message.get("event").and_then(Value::as_str) {
+                            if event == "log-message" {
+                                continue;
+                            }
+                            on_message(message);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    ipc.pipe.close();
+    ipc.closed.store(true, Ordering::SeqCst);
+    {
+        let mut pending = lock(&ipc.pending);
+        for (_, waiter) in pending.drain() {
+            let _ = waiter.send(Err("The MPV IPC connection closed.".to_string()));
+        }
+    }
+    on_disconnect();
 }
 
 // ---------------------------------------------------------------------------
 // Player core (shared with reader thread callbacks)
 // ---------------------------------------------------------------------------
 
+/// Auto-pause boundary: pause playback when the observed position reaches
+/// `target_ms` (used to stop at the end of a subtitle sentence). `epoch`
+/// changes whenever the gate is armed or cleared, so a late worker from an
+/// old gate never pauses a newly selected sentence.
+#[derive(Debug, Clone, Copy)]
+struct PauseGate {
+    target_ms: i64,
+    token: u64,
+    epoch: u64,
+}
+
 type EventCallback = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
+
+/// Subtitle file loaded automatically after the movie finishes loading
+/// (the subtitle selected for this movie in the previous session).
+#[derive(Debug, Clone)]
+struct PendingSubtitle {
+    path: String,
+    offset_ms: i64,
+}
 
 struct PlayerCore {
     ipc: Mutex<Option<Arc<Ipc>>>,
     state: Mutex<MpvSnapshot>,
     event_cb: RwLock<Option<EventCallback>>,
     pending_start_ms: Mutex<Option<i64>>,
+    /// Subtitle file selected for the movie, loaded once the file is ready.
+    pending_subtitle: Mutex<Option<PendingSubtitle>>,
+    /// Preferred subtitle language code from Settings, applied when a file loads.
+    preferred_subtitle_language: Mutex<Option<String>>,
     last_time_emit: Mutex<Option<Instant>>,
+    /// Armed auto-pause boundary, if any.
+    pause_gate: Mutex<Option<PauseGate>>,
+    gate_token: AtomicU64,
+    gate_epoch: AtomicU64,
     shutting_down: AtomicBool,
 }
 
@@ -299,34 +700,79 @@ impl PlayerCore {
                     state.loaded = false;
                     state.ended = false;
                     state.position_ms = 0;
+                    state.subtitle_tracks.clear();
+                    state.audio_tracks.clear();
                 }
                 let path = lock(&self.state).path.clone().unwrap_or_default();
                 self.emit(PlayerEvent::Loading { path });
             }
             "file-loaded" => {
-                let (path, duration_ms) = {
-                    let mut state = lock(&self.state);
-                    state.loaded = true;
-                    state.ended = false;
-                    (state.path.clone().unwrap_or_default(), state.duration_ms)
-                };
-                self.emit(PlayerEvent::Loaded {
-                    path,
-                    duration_ms,
-                });
-                // Resume position must be applied from a different thread:
-                // requests wait for responses that this reader thread delivers.
-                let start_ms = lock(&self.pending_start_ms).take();
-                if let Some(start_ms) = start_ms.filter(|ms| *ms > 0) {
-                    let ipc = lock(&self.ipc).clone();
-                    if let Some(ipc) = ipc {
-                        thread::spawn(move || {
+                lock(&self.state).loaded = true;
+                lock(&self.state).ended = false;
+                // The `duration` property change can arrive after `file-loaded`.
+                // Requests wait for responses that this reader thread delivers,
+                // so the duration lookup and the resume seek run on a worker
+                // thread. `Loaded` is emitted once the duration is known.
+                let core = self.clone();
+                thread::spawn(move || {
+                    let ipc = lock(&core.ipc).clone();
+                    let mut duration_ms = lock(&core.state).duration_ms;
+                    if let Some(ipc) = &ipc {
+                        if let Ok(response) = ipc.request(json!(["get_property", "duration"])) {
+                            if let Some(seconds) = response.get("data").and_then(Value::as_f64) {
+                                if seconds.is_finite() && seconds > 0.0 {
+                                    duration_ms = Some((seconds * 1000.0).round() as i64);
+                                }
+                            }
+                        }
+                    }
+                    // Default subtitle language: select a matching track before
+                    // the file is announced, so the UI opens with it selected.
+                    let preferred = lock(&core.preferred_subtitle_language).clone();
+                    if let (Some(ipc), Some(language)) = (&ipc, preferred) {
+                        if let Ok(response) = ipc.request(json!(["get_property", "track-list"])) {
+                            if let Some(data) = response.get("data") {
+                                let tracks = parse_track_list(data);
+                                if let Some(track_id) = pick_preferred_subtitle(&tracks, &language) {
+                                    let _ = ipc.request(json!(["set_property", "sid", track_id]));
+                                }
+                            }
+                        }
+                    }
+                    // Restore the subtitle selected for this movie in the previous
+                    // session. It is added after the default-language selection so
+                    // the saved choice wins.
+                    let pending = lock(&core.pending_subtitle).take();
+                    if let (Some(ipc), Some(pending)) = (&ipc, pending) {
+                        if Path::new(&pending.path).is_file() {
+                            let _ = ipc.request(json!(["sub-add", pending.path, "select"]));
+                            let delay = pending.offset_ms as f64 / 1000.0;
+                            let _ = ipc.request(json!(["set_property", "sub-delay", delay]));
+                        }
+                    }
+                    let path = {
+                        let mut state = lock(&core.state);
+                        if duration_ms.is_some() {
+                            state.duration_ms = duration_ms;
+                        }
+                        state.path.clone().unwrap_or_default()
+                    };
+                    if let Some(duration_ms) = duration_ms {
+                        core.emit(PlayerEvent::Duration { duration_ms });
+                    }
+                    core.emit(PlayerEvent::Loaded {
+                        path,
+                        duration_ms,
+                    });
+                    let start_ms = lock(&core.pending_start_ms).take();
+                    if let Some(start_ms) = start_ms.filter(|ms| *ms > 0) {
+                        if let Some(ipc) = ipc {
                             let seconds = start_ms as f64 / 1000.0;
                             let _ = ipc.request(json!(["seek", seconds, "absolute+exact"]));
                             let _ = ipc.request(json!(["set_property", "pause", false]));
-                        });
+                        }
                     }
-                }
+                });
             }
             "end-file" => {
                 let reason = message
@@ -345,6 +791,88 @@ impl PlayerCore {
             }
             _ => {}
         }
+    }
+
+    /// Pauses playback when the observed position reaches the armed boundary.
+    /// The gate fires once. A worker thread sends the pause, because the IPC
+    /// reader thread must never wait for a request. A new gate (or a clear)
+    /// changes the epoch, so a late worker from an old gate does nothing: an
+    /// old sentence end can never pause a newly selected sentence.
+    fn maybe_fire_pause_gate(self: &Arc<Self>, position_ms: i64) {
+        let fired = {
+            let mut gate = lock(&self.pause_gate);
+            match *gate {
+                Some(current) if position_ms >= current.target_ms => {
+                    *gate = None;
+                    Some(current)
+                }
+                _ => None,
+            }
+        };
+        let Some(gate) = fired else { return };
+        let core = self.clone();
+        thread::spawn(move || {
+            if core.gate_epoch.load(Ordering::SeqCst) != gate.epoch {
+                return;
+            }
+            let Some(ipc) = lock(&core.ipc).clone() else {
+                return;
+            };
+            if ipc
+                .request(json!(["set_property", "pause", true]))
+                .is_err()
+            {
+                return;
+            }
+            if core.gate_epoch.load(Ordering::SeqCst) != gate.epoch {
+                return;
+            }
+            core.emit(PlayerEvent::PauseAtReached {
+                token: gate.token,
+                position_ms,
+            });
+        });
+    }
+
+    /// Reads MPV's `track-list` and reports changed subtitle/audio tracks.
+    /// Must run on a worker thread (never on the IPC reader thread).
+    fn refresh_tracks(self: &Arc<Self>) {
+        let ipc = lock(&self.ipc).clone();
+        let Some(ipc) = ipc else { return };
+        let Ok(response) = ipc.request(json!(["get_property", "track-list"])) else {
+            return;
+        };
+        let Some(data) = response.get("data") else {
+            return;
+        };
+        let subtitles = parse_track_list(data);
+        let audios = parse_audio_tracks(data);
+        let (subtitles_changed, audios_changed) = {
+            let mut state = lock(&self.state);
+            let subtitles_changed = state.subtitle_tracks != subtitles;
+            if subtitles_changed {
+                state.subtitle_tracks = subtitles.clone();
+            }
+            let audios_changed = state.audio_tracks != audios;
+            if audios_changed {
+                state.audio_tracks = audios.clone();
+            }
+            (subtitles_changed, audios_changed)
+        };
+        if subtitles_changed {
+            self.emit(PlayerEvent::SubtitleTracks {
+                tracks: subtitles,
+            });
+        }
+        if audios_changed {
+            self.emit(PlayerEvent::AudioTracks { tracks: audios });
+        }
+    }
+
+    /// Disarms the auto-pause boundary and invalidates any worker in flight.
+    fn clear_gate(&self) {
+        *lock(&self.pause_gate) = None;
+        self.gate_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     fn handle_property(self: &Arc<Self>, message: Value) {
@@ -385,6 +913,7 @@ impl PlayerCore {
                     if should_emit {
                         self.emit(PlayerEvent::Time { position_ms });
                     }
+                    self.maybe_fire_pause_gate(position_ms);
                 }
             }
             "duration" => {
@@ -414,10 +943,56 @@ impl PlayerCore {
                     self.emit(PlayerEvent::SubtitleVisibility { visible });
                 }
             }
+            "track-list" => {
+                let subtitles = parse_track_list(&data);
+                let audios = parse_audio_tracks(&data);
+                {
+                    let mut state = lock(&self.state);
+                    state.subtitle_tracks = subtitles.clone();
+                    state.audio_tracks = audios.clone();
+                }
+                self.emit(PlayerEvent::SubtitleTracks { tracks: subtitles });
+                self.emit(PlayerEvent::AudioTracks { tracks: audios });
+            }
+            "sid" | "aid" => {
+                // The selected subtitle or audio track changed. Re-read the
+                // track list on a worker thread (requests must not run on the
+                // reader thread) so the `selected` flags stay correct even if
+                // MPV does not send a `track-list` change by itself.
+                let core = self.clone();
+                thread::spawn(move || {
+                    core.refresh_tracks();
+                });
+            }
             "vo-configured" => {
                 if let Some(ready) = data.as_bool() {
                     lock(&self.state).video_ready = ready;
                     self.emit(PlayerEvent::VideoReady { ready });
+                }
+            }
+            "eof-reached" => {
+                // With `--keep-open=yes --keep-open-pause=yes` MPV pauses at the
+                // last frame and does not send `end-file`; the end of the movie
+                // is reported through this property instead.
+                if let Some(reached) = data.as_bool() {
+                    if reached {
+                        let should_emit = {
+                            let mut state = lock(&self.state);
+                            if state.loaded && !state.ended {
+                                state.ended = true;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if should_emit {
+                            self.emit(PlayerEvent::EndFile {
+                                reason: "eof".to_string(),
+                            });
+                        }
+                    } else {
+                        lock(&self.state).ended = false;
+                    }
                 }
             }
             "path" => {
@@ -479,6 +1054,9 @@ impl MpvPlayer {
             "--load-scripts=no".into(),
             "--audio-client-name=Movie Shadowing Studio".into(),
             "--title=Movie Shadowing Studio Player".into(),
+            // Hide the mouse pointer over the video after a short idle period.
+            "--cursor-autohide=1500".into(),
+            "--cursor-autohide-fs-only=no".into(),
         ];
         if let Some(hwnd) = options.embed_hwnd {
             // MPV expects the HWND cast to uint32_t on Windows.
@@ -517,7 +1095,12 @@ impl MpvPlayer {
             state: Mutex::new(MpvSnapshot::default()),
             event_cb: RwLock::new(Some(Arc::new(on_event))),
             pending_start_ms: Mutex::new(None),
+            pending_subtitle: Mutex::new(None),
+            preferred_subtitle_language: Mutex::new(None),
             last_time_emit: Mutex::new(None),
+            pause_gate: Mutex::new(None),
+            gate_token: AtomicU64::new(0),
+            gate_epoch: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
         });
 
@@ -563,6 +1146,10 @@ impl MpvPlayer {
                 (6, "sub-visibility"),
                 (7, "vo-configured"),
                 (8, "path"),
+                (9, "eof-reached"),
+                (10, "track-list"),
+                (11, "sid"),
+                (12, "aid"),
             ] {
                 ipc.request(json!(["observe_property", id, name]))?;
             }
@@ -613,7 +1200,10 @@ impl MpvPlayer {
             let mut state = lock(&self.core.state);
             state.loaded = false;
             state.ended = false;
+            state.subtitle_tracks.clear();
+            state.audio_tracks.clear();
         }
+        self.core.clear_gate();
         *lock(&self.core.pending_start_ms) = Some(start_ms.max(0));
         self.command(json!(["loadfile", path, "replace"]))?;
         self.command(json!(["set_property", "pause", false]))?;
@@ -657,7 +1247,252 @@ impl MpvPlayer {
     }
 
     pub fn stop(&self) -> AppResult<()> {
+        self.core.clear_gate();
         self.command(json!(["stop"]))?;
+        Ok(())
+    }
+
+    /// Arms the automatic pause boundary in media milliseconds (the end of a
+    /// subtitle sentence). Playback pauses when the MPV position first reaches
+    /// the boundary. Returns the gate token reported in `PauseAtReached`;
+    /// `None` clears the gate and returns 0.
+    pub fn set_pause_at(&self, target_ms: Option<i64>) -> u64 {
+        let mut gate = lock(&self.core.pause_gate);
+        match target_ms {
+            Some(target_ms) if target_ms > 0 => {
+                let token = self.core.gate_token.fetch_add(1, Ordering::SeqCst) + 1;
+                let epoch = self.core.gate_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                *gate = Some(PauseGate {
+                    target_ms,
+                    token,
+                    epoch,
+                });
+                token
+            }
+            _ => {
+                *gate = None;
+                self.core.gate_epoch.fetch_add(1, Ordering::SeqCst);
+                0
+            }
+        }
+    }
+
+    /// Shifts the subtitles that MPV draws in the video by `seconds`
+    /// (MPV property `sub-delay`). Positive values make subtitles appear later.
+    pub fn set_subtitle_delay(&self, seconds: f64) -> AppResult<()> {
+        let seconds = if seconds.is_finite() {
+            seconds.clamp(-60.0, 60.0)
+        } else {
+            0.0
+        };
+        self.command(json!(["set_property", "sub-delay", seconds]))?;
+        Ok(())
+    }
+
+    /// Applies the cinema subtitle appearance to MPV so subtitles are drawn
+    /// over the picture with the chosen font, color, box, position and width.
+    pub fn apply_cinema_subtitle_style(
+        &self,
+        style: &CinemaSubtitleStyle,
+        margin_x: i64,
+    ) -> AppResult<()> {
+        let font_family: String = style
+            .font_family
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | ',' | '\''))
+            .take(80)
+            .collect();
+        let font_family = if font_family.trim().is_empty() {
+            "Segoe UI".to_string()
+        } else {
+            font_family.trim().to_string()
+        };
+        let font_size = if style.font_size.is_finite() {
+            style.font_size.clamp(20.0, 100.0)
+        } else {
+            42.0
+        };
+        let rgb = normalize_mpv_hex(&style.text_color).unwrap_or_else(|| "F4F1EA".to_string());
+        let text_color = format!("#FF{rgb}");
+        let opacity = if style.background_opacity.is_finite() {
+            style.background_opacity.clamp(0.0, 1.0)
+        } else {
+            0.45
+        };
+        let alpha = (opacity * 255.0).round() as u8;
+        // MPV color syntax is #AARRGGBB.
+        let box_color = format!("#{alpha:02X}000000");
+        let vertical = if style.vertical_position.is_finite() {
+            style.vertical_position.clamp(0.0, 80.0)
+        } else {
+            8.0
+        };
+        let sub_pos = (100.0 - vertical).clamp(0.0, 150.0);
+        let border_style = if opacity > 0.05 {
+            "background-box"
+        } else {
+            "outline-and-shadow"
+        };
+        let margin = margin_x.clamp(0, 2000);
+        let properties: Vec<(&str, Value)> = vec![
+            ("sub-font", json!(font_family)),
+            ("sub-font-size", json!(font_size)),
+            ("sub-color", json!(text_color)),
+            ("sub-border-style", json!(border_style)),
+            ("sub-back-color", json!(box_color)),
+            ("sub-outline-size", json!(2.0)),
+            ("sub-outline-color", json!("#CC000000")),
+            ("sub-shadow-offset", json!(1.5)),
+            ("sub-pos", json!(sub_pos)),
+            ("sub-margin-x", json!(margin)),
+            ("sub-use-margins", json!(true)),
+            ("sub-ass-override", json!("force")),
+            ("sub-ass-force-margins", json!(true)),
+        ];
+        for (name, value) in properties {
+            self.command(json!(["set_property", name, value]))?;
+        }
+        Ok(())
+    }
+
+    /// Applies a Cinema display mode (Fit, Fill Screen, Stretch, Zoom) and a
+    /// manual crop of encoded black borders using MPV properties. Playback is
+    /// never paused or seeked; only the video output geometry changes.
+    pub fn apply_cinema_display(&self, display: &CinemaDisplay) -> AppResult<()> {
+        let options = display.clone().normalized();
+        // `video-params` reports the original source size and aspect even while
+        // a crop is active, so it is safe to query before every update. It is
+        // unavailable before a file is loaded; crop and pan are then skipped
+        // and applied again once the file is ready.
+        let source = self.get_property("video-params").ok();
+
+        // One crop calculation feeds both the manual crop of encoded black
+        // borders and the visible aspect used to limit zoom panning. It uses
+        // the original source size, so repeated slider changes stay stable.
+        let crop = source.as_ref().and_then(|params| {
+            let width = params.get("w").and_then(Value::as_i64).filter(|v| *v > 0)?;
+            let height = params.get("h").and_then(Value::as_i64).filter(|v| *v > 0)?;
+            let top = (height as f64 * options.crop_top_percent / 100.0).round() as i64;
+            let bottom = (height as f64 * options.crop_bottom_percent / 100.0).round() as i64;
+            let visible_height = height - top - bottom;
+            (top >= 0 && top + bottom < height && visible_height >= 16).then(|| {
+                (width, top, visible_height, width as f64 / visible_height as f64)
+            })
+        });
+        let cropping = options.crop_top_percent > 0.01 || options.crop_bottom_percent > 0.01;
+        if let (true, Some((width, top, visible_height, _))) = (cropping, crop) {
+            let rect = format!("{width}x{visible_height}+0+{top}");
+            self.command(json!(["set_property", "video-crop", rect]))?;
+        } else if !cropping {
+            self.command(json!(["set_property", "video-crop", ""]))?;
+        }
+
+        // Fit and Fill keep the original aspect ratio (Fill crops the edges
+        // by pan-scanning to 1.0). Stretch disables keepaspect. Zoom uses a
+        // base-2 exponent and pan offsets; all are relative to the window, so
+        // resizing and toggling fullscreen re-scale without another command.
+        let keep_aspect = options.mode != "stretch";
+        let zoom_factor = options.zoom_percent / 100.0;
+        let mut pan_x = options.pan_x_percent / 100.0;
+        let mut pan_y = options.pan_y_percent / 100.0;
+        let (panscan, video_zoom) = match options.mode.as_str() {
+            "fill" => {
+                pan_x = 0.0;
+                pan_y = 0.0;
+                (1.0, 0.0)
+            }
+            "zoom" => {
+                pan_x = pan_x.clamp(-1.0, 1.0);
+                pan_y = pan_y.clamp(-1.0, 1.0);
+                (0.0, zoom_factor.log2())
+            }
+            _ => {
+                pan_x = 0.0;
+                pan_y = 0.0;
+                (0.0, 0.0)
+            }
+        };
+
+        // MPV pan offsets are a fraction of the scaled video. Convert the
+        // user-facing -100..100% slider into that fraction, but cap it at the
+        // real overflow around the window so the image can be repositioned
+        // within its zoomed area without being pushed off-screen. When the
+        // window size is unavailable (for example a headless test) the
+        // requested fraction is used as-is.
+        if options.mode == "zoom" && (pan_x != 0.0 || pan_y != 0.0) {
+            if let Some((_, _, _, aspect)) = crop {
+                let osd_w = self
+                    .get_property("osd-width")
+                    .ok()
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.0);
+                let osd_h = self
+                    .get_property("osd-height")
+                    .ok()
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.0);
+                if osd_w >= 2.0 && osd_h >= 2.0 {
+                    let (base_w, base_h) = if osd_w / osd_h >= aspect {
+                        (osd_h * aspect, osd_h)
+                    } else {
+                        (osd_w, osd_w / aspect)
+                    };
+                    let scaled_w = base_w * zoom_factor;
+                    let scaled_h = base_h * zoom_factor;
+                    let max_x = ((scaled_w - osd_w) / 2.0).max(0.0) / scaled_w;
+                    let max_y = ((scaled_h - osd_h) / 2.0).max(0.0) / scaled_h;
+                    pan_x *= max_x;
+                    pan_y *= max_y;
+                }
+            }
+        }
+
+        let properties: Vec<(&str, Value)> = vec![
+            ("keepaspect", json!(keep_aspect)),
+            ("panscan", json!(panscan)),
+            ("video-zoom", json!(video_zoom)),
+            ("video-pan-x", json!(pan_x)),
+            ("video-pan-y", json!(pan_y)),
+            ("video-align-x", json!(0.0)),
+            ("video-align-y", json!(0.0)),
+        ];
+        for (name, value) in properties {
+            self.command(json!(["set_property", name, value]))?;
+        }
+        Ok(())
+    }
+
+    /// Selects an audio track by MPV track id. Playback continues without a
+    /// seek or pause.
+    pub fn select_audio(&self, track_id: i64) -> AppResult<()> {
+        if track_id <= 0 {
+            return Err(AppError::invalid_argument(
+                "An audio track id must be a positive number.",
+            ));
+        }
+        self.command(json!(["set_property", "aid", track_id]))?;
+        Ok(())
+    }
+
+    /// Re-reads the current external subtitle file from disk (MPV command
+    /// `sub-reload`).
+    pub fn reload_subtitle(&self) -> AppResult<()> {
+        self.command(json!(["sub-reload"]))?;
+        Ok(())
+    }
+
+    /// Removes a subtitle track from the running player. Meant for external
+    /// subtitle files added by the app.
+    pub fn remove_subtitle(&self, track_id: i64) -> AppResult<()> {
+        if track_id <= 0 {
+            return Err(AppError::invalid_argument(
+                "A subtitle track id must be a positive number.",
+            ));
+        }
+        // `sub-remove` removes the current subtitle track, so select it first.
+        self.command(json!(["set_property", "sid", track_id]))?;
+        self.command(json!(["sub-remove"]))?;
         Ok(())
     }
 
@@ -694,6 +1529,83 @@ impl MpvPlayer {
         Ok(())
     }
 
+    /// Sets an external subtitle file (and its offset in milliseconds) to load
+    /// automatically after the next `open()`. Pass `None` to clear it.
+    pub fn set_pending_subtitle(&self, path: Option<String>, offset_ms: i64) {
+        *lock(&self.core.pending_subtitle) = path.map(|path| PendingSubtitle {
+            path,
+            offset_ms: offset_ms.clamp(-60_000, 60_000),
+        });
+    }
+
+    /// Sets the preferred subtitle language (for example `en`) that is
+    /// selected automatically when the next file loads. Pass `None` to keep
+    /// MPV's own track selection.
+    pub fn set_preferred_subtitle_language(&self, language: Option<String>) {
+        let normalized = language
+            .map(|code| code.trim().to_ascii_lowercase())
+            .filter(|code| !code.is_empty());
+        *lock(&self.core.preferred_subtitle_language) = normalized;
+    }
+
+    /// Subtitle tracks of the loaded file as last reported by MPV.
+    pub fn subtitle_tracks(&self) -> Vec<SubtitleTrack> {
+        lock(&self.core.state).subtitle_tracks.clone()
+    }
+
+    /// Audio tracks of the loaded file as last reported by MPV.
+    pub fn audio_tracks(&self) -> Vec<AudioTrack> {
+        lock(&self.core.state).audio_tracks.clone()
+    }
+
+    /// Selects a subtitle track by MPV track id and makes sure subtitles are
+    /// visible. `None` turns subtitles off (`sid=no`).
+    pub fn select_subtitle(&self, track_id: Option<i64>) -> AppResult<()> {
+        match track_id {
+            Some(id) if id <= 0 => Err(AppError::invalid_argument(
+                "A subtitle track id must be a positive number.",
+            )),
+            Some(id) => {
+                self.command(json!(["set_property", "sid", id]))?;
+                self.command(json!(["set_property", "sub-visibility", true]))?;
+                Ok(())
+            }
+            None => {
+                self.command(json!(["set_property", "sid", "no"]))?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Loads an external subtitle file (SRT, ASS, SSA, VTT, SUB), selects it
+    /// and makes sure subtitles are visible.
+    pub fn add_subtitle_file(&self, path: &str) -> AppResult<()> {
+        let path = validate_subtitle_file(path)?;
+        let text = path.to_string_lossy().into_owned();
+        // Selecting the same file again must not add a duplicate MPV track;
+        // reuse the existing external track instead.
+        let existing = self
+            .subtitle_tracks()
+            .into_iter()
+            .find(|track| {
+                track.external
+                    && track
+                        .external_filename
+                        .as_deref()
+                        .map(|name| name.eq_ignore_ascii_case(&text))
+                        .unwrap_or(false)
+            })
+            .map(|track| track.id);
+        if let Some(track_id) = existing {
+            self.select_subtitle(Some(track_id))?;
+            self.command(json!(["set_property", "sub-visibility", true]))?;
+            return Ok(());
+        }
+        self.command(json!(["sub-add", text, "select"]))?;
+        self.command(json!(["set_property", "sub-visibility", true]))?;
+        Ok(())
+    }
+
     pub fn get_property(&self, name: &str) -> AppResult<Value> {
         let response = self.command(json!(["get_property", name]))?;
         Ok(response.get("data").cloned().unwrap_or(Value::Null))
@@ -707,6 +1619,7 @@ impl MpvPlayer {
     /// Quits MPV, waits for the process to exit, kills it if needed, and
     /// joins the reader thread. Safe to call more than once.
     pub fn dispose(&self) {
+        self.core.clear_gate();
         let already = self.core.shutting_down.swap(true, Ordering::SeqCst);
         if already {
             let mut guard = lock(&self.child);

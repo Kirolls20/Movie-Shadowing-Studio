@@ -1,7 +1,7 @@
 {
   "name": "movie-shadowing-studio",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Windows desktop app for English shadowing practice with local movies",
   "scripts": {
     "dev": "tauri dev",

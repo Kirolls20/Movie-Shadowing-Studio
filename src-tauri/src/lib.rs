@@ -7,7 +7,7 @@ use services::db::Database;
 use services::settings::SettingsStore;
 use state::{AppState, PlayerSlot};
 use std::sync::{Arc, Mutex};
-use tauri::Manager;
+use tauri::{LogicalSize, Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -38,13 +38,25 @@ pub fn run() {
             app.manage(AppState {
                 db: Arc::new(db),
                 settings_store,
-                settings: Mutex::new(settings),
+                settings: Mutex::new(settings.clone()),
                 data_dir,
                 thumbnails_dir,
                 logs_dir,
                 db_path,
                 player: Mutex::new(PlayerSlot::default()),
+                py_backend: services::pybackend::PythonBackend::new(),
             });
+            // Restore the last window size (or maximized state).
+            if let Some(window) = app.get_webview_window("main") {
+                if settings.window_maximized {
+                    let _ = window.maximize();
+                } else {
+                    let _ = window.set_size(LogicalSize::new(
+                        settings.window_width as f64,
+                        settings.window_height as f64,
+                    ));
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -62,16 +74,50 @@ pub fn run() {
             commands::player::player_set_speed,
             commands::player::player_set_volume,
             commands::player::player_set_subtitle_visibility,
+            commands::player::player_select_subtitle,
+            commands::player::player_select_audio,
+            commands::player::player_set_cinema_subtitle_style,
+            commands::player::player_set_cinema_display,
+            commands::cinema::cinema_mouse_watch,
+            commands::player::player_add_subtitle,
+            commands::player::pick_subtitle_file,
             commands::player::player_set_bounds,
+            commands::player::player_set_surface_visible,
             commands::player::set_fullscreen,
+            commands::player::player_set_pause_at,
+            commands::player::player_set_subtitle_delay,
+            commands::player::player_reload_subtitle,
+            commands::player::player_remove_subtitle,
+            commands::subtitles::subtitle_backend_info,
             commands::settings::settings_get,
             commands::settings::settings_update,
             commands::settings::app_diagnostics,
         ])
+        .on_window_event(|window, event| {
+            // Optional: pause when the main window is minimized.
+            if let WindowEvent::Resized(_) = event {
+                if window.is_minimized().unwrap_or(false) {
+                    let app = window.app_handle();
+                    let should_pause = {
+                        let state = app.state::<AppState>();
+                        let value = state::lock_settings(&state).pause_on_minimize;
+                        value
+                    };
+                    if should_pause {
+                        let state = app.state::<AppState>();
+                        let player = state::lock_player(&state).player.clone();
+                        if let Some(player) = player {
+                            let _ = player.pause();
+                        }
+                    }
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("failed to build the Movie Shadowing Studio application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                state::save_window_preferences(app_handle);
                 state::shutdown(app_handle);
             }
         });

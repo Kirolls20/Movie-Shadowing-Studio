@@ -3,15 +3,18 @@ import { useEffect, useRef } from "react";
 export interface PlayerHotkeys {
   enabled: boolean;
   fullscreen: boolean;
+  /** Arrow-key seek step in milliseconds (default 5000). */
+  seekStepMs?: number;
   togglePlay: () => void;
   seekBy: (deltaMs: number) => void;
   adjustVolume: (delta: number) => void;
+  toggleMute: () => void;
   toggleSubtitles: () => void;
   toggleFullscreen: () => void;
   exitFullscreen: () => void;
 }
 
-/** Keyboard shortcuts for the player page: Space/K, arrows, C, F, Escape. */
+/** Keyboard shortcuts for the player: Space/K, arrows, M, C, F, Escape. */
 export function usePlayerHotkeys(actions: PlayerHotkeys) {
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
@@ -39,18 +42,22 @@ export function usePlayerHotkeys(actions: PlayerHotkeys) {
         case " ":
         case "k":
         case "K":
-          if (tag === "button") return;
+          if (tag === "button" || event.repeat) return;
           event.preventDefault();
           current.togglePlay();
           break;
-        case "ArrowLeft":
+        case "ArrowLeft": {
           event.preventDefault();
-          current.seekBy(-5000);
+          const step = current.seekStepMs && current.seekStepMs > 0 ? current.seekStepMs : 5000;
+          current.seekBy(-step);
           break;
-        case "ArrowRight":
+        }
+        case "ArrowRight": {
           event.preventDefault();
-          current.seekBy(5000);
+          const step = current.seekStepMs && current.seekStepMs > 0 ? current.seekStepMs : 5000;
+          current.seekBy(step);
           break;
+        }
         case "ArrowUp":
           event.preventDefault();
           current.adjustVolume(5);
@@ -59,12 +66,20 @@ export function usePlayerHotkeys(actions: PlayerHotkeys) {
           event.preventDefault();
           current.adjustVolume(-5);
           break;
+        case "m":
+        case "M":
+          if (event.repeat) return;
+          event.preventDefault();
+          current.toggleMute();
+          break;
         case "c":
         case "C":
+          if (event.repeat) return;
           current.toggleSubtitles();
           break;
         case "f":
         case "F":
+          if (event.repeat) return;
           current.toggleFullscreen();
           break;
         case "Escape":

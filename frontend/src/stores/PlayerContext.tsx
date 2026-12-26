@@ -12,6 +12,8 @@ import type { PlayerEvent, PlayerState, VideoBounds } from "../types";
 import { errorMessage } from "../utils/errors";
 
 export interface PlayerUiState extends PlayerState {
+  /** Non-fatal subtitle problem shown in the controls bar; playback continues. */
+  subtitleError: string | null;
   fullscreen: boolean;
 }
 
@@ -29,8 +31,11 @@ export const INITIAL_PLAYER_STATE: PlayerUiState = {
   speed: 1,
   paused: false,
   subtitleVisible: true,
+  subtitleTracks: [],
+  audioTracks: [],
   videoReady: false,
   error: null,
+  subtitleError: null,
   fullscreen: false,
 };
 
@@ -41,6 +46,7 @@ type Action =
   | { type: "open-failed"; message: string }
   | { type: "event"; event: PlayerEvent }
   | { type: "set-fullscreen"; fullscreen: boolean }
+  | { type: "subtitle-error"; message: string | null }
   | { type: "reset" };
 
 export function applyPlayerEvent(state: PlayerUiState, event: PlayerEvent): PlayerUiState {
@@ -70,6 +76,10 @@ export function applyPlayerEvent(state: PlayerUiState, event: PlayerEvent): Play
       return { ...state, speed: event.speed };
     case "subtitleVisibility":
       return { ...state, subtitleVisible: event.visible };
+    case "subtitleTracks":
+      return { ...state, subtitleTracks: event.tracks };
+    case "audioTracks":
+      return { ...state, audioTracks: event.tracks };
     case "videoReady":
       return { ...state, videoReady: event.ready };
     case "endFile": {
@@ -127,6 +137,9 @@ function reducer(state: PlayerUiState, action: Action): PlayerUiState {
         positionMs: 0,
         durationMs: null,
         paused: false,
+        subtitleTracks: [],
+        audioTracks: [],
+        subtitleError: null,
         videoReady: false,
       };
     case "opened":
@@ -135,6 +148,8 @@ function reducer(state: PlayerUiState, action: Action): PlayerUiState {
       return { ...state, status: "error", error: action.message, paused: false };
     case "set-fullscreen":
       return { ...state, fullscreen: action.fullscreen };
+    case "subtitle-error":
+      return { ...state, subtitleError: action.message };
     case "reset":
       return { ...INITIAL_PLAYER_STATE, volume: state.volume, speed: state.speed };
     case "event":
@@ -154,6 +169,14 @@ export interface PlayerContextValue {
   adjustVolume: (delta: number) => Promise<void>;
   setSubtitleVisibility: (visible: boolean) => Promise<void>;
   toggleSubtitleVisibility: () => Promise<void>;
+  /** Selects a subtitle track by id, or turns subtitles off with `null`. */
+  selectSubtitleTrack: (trackId: number | null) => Promise<void>;
+  /** Selects an audio track by MPV track id. */
+  selectAudioTrack: (trackId: number) => Promise<void>;
+  /** Mutes or restores the last audible volume. */
+  toggleMute: () => Promise<void>;
+  /** Opens the subtitle file picker and loads the chosen file into the player. */
+  addSubtitleFile: () => Promise<void>;
   setVideoBounds: (bounds: VideoBounds) => Promise<void>;
   setFullscreen: (enabled: boolean) => Promise<void>;
 }
@@ -163,6 +186,7 @@ export const PlayerContext = createContext<PlayerContextValue | null>(null);
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, INITIAL_PLAYER_STATE);
   const stateRef = useRef(state);
+  const lastAudibleVolume = useRef(80);
 
   useEffect(() => {
     stateRef.current = state;
@@ -245,12 +269,28 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [run],
   );
 
+  useEffect(() => {
+    if (state.volume > 0) {
+      lastAudibleVolume.current = state.volume;
+    }
+  }, [state.volume]);
+
   const adjustVolume = useCallback(
     async (delta: number) => {
       await setVolume(stateRef.current.volume + delta);
     },
     [setVolume],
   );
+
+  const toggleMute = useCallback(async () => {
+    const current = stateRef.current.volume;
+    if (current > 0) {
+      lastAudibleVolume.current = current;
+      await setVolume(0);
+    } else {
+      await setVolume(lastAudibleVolume.current || 80);
+    }
+  }, [setVolume]);
 
   const setSubtitleVisibility = useCallback(
     async (visible: boolean) => {
@@ -262,6 +302,38 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const toggleSubtitleVisibility = useCallback(async () => {
     await setSubtitleVisibility(!stateRef.current.subtitleVisible);
   }, [setSubtitleVisibility]);
+
+  // Subtitle problems are not fatal: they are shown in the controls bar and
+  // playback keeps running.
+  const selectSubtitleTrack = useCallback(async (trackId: number | null) => {
+    try {
+      await videoPlayerService.selectSubtitle(trackId);
+      dispatch({ type: "subtitle-error", message: null });
+    } catch (caught) {
+      dispatch({ type: "subtitle-error", message: errorMessage(caught) });
+    }
+  }, []);
+
+  const selectAudioTrack = useCallback(async (trackId: number) => {
+    try {
+      await videoPlayerService.selectAudio(trackId);
+    } catch (caught) {
+      dispatch({ type: "event", event: { type: "error", message: errorMessage(caught) } });
+    }
+  }, []);
+
+  const addSubtitleFile = useCallback(async () => {
+    try {
+      const path = await videoPlayerService.pickSubtitleFile();
+      if (!path) {
+        return;
+      }
+      await videoPlayerService.addSubtitleFile(path);
+      dispatch({ type: "subtitle-error", message: null });
+    } catch (caught) {
+      dispatch({ type: "subtitle-error", message: errorMessage(caught) });
+    }
+  }, []);
 
   const setVideoBounds = useCallback(async (bounds: VideoBounds) => {
     await videoPlayerService.setVideoBounds(bounds).catch(() => undefined);
@@ -287,6 +359,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       adjustVolume,
       setSubtitleVisibility,
       toggleSubtitleVisibility,
+      selectSubtitleTrack,
+      selectAudioTrack,
+      toggleMute,
+      addSubtitleFile,
       setVideoBounds,
       setFullscreen,
     }),
@@ -302,6 +378,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       adjustVolume,
       setSubtitleVisibility,
       toggleSubtitleVisibility,
+      selectSubtitleTrack,
+      selectAudioTrack,
+      toggleMute,
+      addSubtitleFile,
       setVideoBounds,
       setFullscreen,
     ],

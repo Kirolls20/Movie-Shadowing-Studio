@@ -30,3 +30,26 @@ New-Clip "Short Practice Clip.mp4" 12
 # Not a video: used to check that unsupported files are rejected.
 Set-Content -Path (Join-Path $OutDir "Not a movie.txt") -Value "This is not a video file."
 Write-Output "Created unsupported sample file"
+
+# External subtitle samples (SRT and WebVTT) for testing subtitle file loading.
+$srt = @"
+1
+00:00:01,000 --> 00:00:04,000
+Sample subtitle line one.
+
+2
+00:00:05,000 --> 00:00:08,000
+Sample subtitle line two.
+"@
+Set-Content -Path (Join-Path $OutDir "Sample Movie.en.srt") -Value $srt -Encoding ASCII
+$vtt = @"
+WEBVTT
+
+00:00:01.000 --> 00:00:04.000
+WebVTT subtitle line one.
+
+00:00:05.000 --> 00:00:08.000
+WebVTT subtitle line two.
+"@
+Set-Content -Path (Join-Path $OutDir "Sample Movie (MKV).en.vtt") -Value $vtt -Encoding ASCII
+Write-Output "Created subtitle sample files"
