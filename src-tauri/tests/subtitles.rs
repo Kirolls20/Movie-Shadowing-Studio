@@ -1,6 +1,6 @@
 mod common;
 
-use common::{generate_clip, hide_console, mpv_exe, wait_for_event, wait_until};
+use common::{generate_clip, hide_console, mpv_exe, require_ffmpeg, wait_for_event, wait_until};
 use movie_shadowing_studio_lib::services::mpv::{
     CinemaDisplay, CinemaSubtitleStyle, MpvPlayer, PlayerEvent, SpawnOptions,
 };
@@ -766,4 +766,382 @@ fn cinema_display_modes_apply_mpv_properties_without_interrupting_playback() {
     assert_eq!(player.get_property("video-zoom").unwrap().as_f64(), Some(0.0));
 
     player.dispose();
+}
+
+fn cinema_test_subtitle_style() -> CinemaSubtitleStyle {
+    CinemaSubtitleStyle {
+        font_family: "Segoe UI".into(),
+        font_size: 42.0,
+        text_color: "#f4f1ea".into(),
+        background_opacity: 0.45,
+        vertical_position: 8.0,
+        max_width: 80,
+    }
+}
+
+fn assert_cinema_subtitles_visible(player: &MpvPlayer, track_id: i64, context: &str) {
+    assert!(
+        !player.snapshot().paused,
+        "{context}: display change must not pause playback"
+    );
+    wait_until(Duration::from_secs(5), || player.snapshot().subtitle_visible);
+    let sid = player.get_property("sid").unwrap();
+    assert!(
+        sid.as_i64() == Some(track_id) || sid.as_str() == Some(&track_id.to_string()),
+        "{context}: subtitles must stay selected, sid was {sid}"
+    );
+    assert_eq!(
+        player.get_property("sub-visibility").unwrap().as_bool(),
+        Some(true),
+        "{context}: subtitles must stay visible"
+    );
+    assert_eq!(
+        player.get_property("sub-use-margins").unwrap().as_bool(),
+        Some(true),
+        "{context}: subtitle margins must stay enabled"
+    );
+    assert_eq!(
+        player.get_property("sub-ass-force-margins").unwrap().as_bool(),
+        Some(true),
+        "{context}: forced subtitle margins must stay enabled"
+    );
+}
+
+/// Creates a short MKV with one embedded English subtitle track for a given
+/// source size/filter (used for 4:3, 21:9 and encoded black bar movie shapes).
+fn generate_cinema_aspect_movie(
+    dir: &Path,
+    file_name: &str,
+    video_source: &str,
+    seconds: u32,
+) -> PathBuf {
+    require_ffmpeg();
+    let base = dir.join(format!("{file_name}.source.mp4"));
+    let srt = dir.join(format!("{file_name}.eng.srt"));
+    write_file(
+        &srt,
+        &format!(
+            "1\n00:00:00,000 --> 00:00:{seconds:02},000\nSubtitle line one stays visible.\n\n"
+        ),
+    );
+    let mut command = Command::new("ffmpeg");
+    command
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", video_source])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            &seconds.to_string(),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-shortest",
+        ])
+        .arg(&base)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    hide_console(&mut command);
+    let result = command.output().expect("ffmpeg should start");
+    assert!(
+        result.status.success(),
+        "ffmpeg failed for {file_name}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    // Remux separately so `-shortest` cannot drop the subtitle stream.
+    let output = dir.join(file_name);
+    let mut mux = Command::new("ffmpeg");
+    mux.args(["-y", "-v", "error", "-i"])
+        .arg(&base)
+        .arg("-i")
+        .arg(&srt)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-map",
+            "1:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+            "-c:s",
+            "srt",
+            "-metadata:s:s:0",
+            "language=eng",
+            "-disposition:s:0",
+            "default",
+        ])
+        .arg(&output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    hide_console(&mut mux);
+    let result = mux.output().expect("ffmpeg should start");
+    assert!(
+        result.status.success(),
+        "ffmpeg mux failed for {file_name}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(output.is_file());
+    output
+}
+
+#[test]
+fn cinema_display_modes_keep_aspect_crop_and_subtitles_for_4_3_21_9_and_encoded_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    // file name, lavfi video source, source width, source height, crop for 10% bars.
+    let cases = [
+        (
+            "4x3 Movie.mkv",
+            "testsrc2=size=960x720:rate=12",
+            960_i64,
+            720_i64,
+            None,
+        ),
+        (
+            "21x9 Movie.mkv",
+            "testsrc2=size=840x360:rate=12",
+            840_i64,
+            360_i64,
+            None,
+        ),
+        (
+            "Encoded Bars Movie.mkv",
+            "testsrc2=size=480x216:rate=12,pad=480:270:0:27:black",
+            480_i64,
+            270_i64,
+            Some("480x216+0+27"),
+        ),
+    ];
+    for (file_name, video_source, width, height, encoded_crop) in cases {
+        let movie = generate_cinema_aspect_movie(dir.path(), file_name, video_source, 10);
+        let (player, events) = spawn_test_player();
+        player.set_preferred_subtitle_language(Some("en".to_string()));
+        player.open(movie.to_str().unwrap(), 0).unwrap();
+        wait_for_event(&events, EVENT_TIMEOUT, |event| {
+            matches!(event, PlayerEvent::Loaded { .. })
+        });
+        wait_until(Duration::from_secs(10), || {
+            player
+                .get_property("video-params")
+                .ok()
+                .map(|params| {
+                    params.get("w").and_then(|value| value.as_i64()) == Some(width)
+                        && params.get("h").and_then(|value| value.as_i64()) == Some(height)
+                })
+                .unwrap_or(false)
+        });
+        wait_until(Duration::from_secs(10), || {
+            player.subtitle_tracks().iter().any(|track| track.selected)
+        });
+        let track_id = player
+            .subtitle_tracks()
+            .iter()
+            .find(|track| track.selected)
+            .unwrap()
+            .id;
+        player.select_subtitle(Some(track_id)).unwrap();
+        player
+            .apply_cinema_subtitle_style(&cinema_test_subtitle_style(), 100)
+            .unwrap();
+        wait_until(Duration::from_secs(5), || player.snapshot().subtitle_visible);
+        wait_until(Duration::from_secs(10), || player.snapshot().position_ms >= 200);
+        let start_position = player.snapshot().position_ms;
+
+        // Fit: complete source frame, no pan-scan, zoom or crop.
+        player
+            .apply_cinema_display(&CinemaDisplay {
+                mode: "fit".into(),
+                ..CinemaDisplay::default()
+            })
+            .unwrap();
+        assert_eq!(
+            player.get_property("keepaspect").unwrap().as_bool(),
+            Some(true),
+            "{file_name} Fit keepaspect"
+        );
+        assert_eq!(
+            player.get_property("panscan").unwrap().as_f64(),
+            Some(0.0),
+            "{file_name} Fit panscan"
+        );
+        assert_eq!(
+            player.get_property("video-zoom").unwrap().as_f64(),
+            Some(0.0),
+            "{file_name} Fit zoom"
+        );
+        let crop = player.get_property("video-crop").unwrap();
+        assert!(
+            crop.is_null() || crop.as_str() == Some(""),
+            "{file_name} Fit must keep the full frame, video-crop was {crop}"
+        );
+        let params = player.get_property("video-params").unwrap();
+        assert_eq!(
+            params.get("w").and_then(|value| value.as_i64()),
+            Some(width),
+            "{file_name} source width"
+        );
+        assert_eq!(
+            params.get("h").and_then(|value| value.as_i64()),
+            Some(height),
+            "{file_name} source height"
+        );
+        assert_cinema_subtitles_visible(&player, track_id, &format!("{file_name} Fit"));
+
+        // Fill Screen: aspect kept, pan-scan fills the area by cropping edges.
+        player
+            .apply_cinema_display(&CinemaDisplay {
+                mode: "fill".into(),
+                ..CinemaDisplay::default()
+            })
+            .unwrap();
+        assert_eq!(
+            player.get_property("keepaspect").unwrap().as_bool(),
+            Some(true),
+            "{file_name} Fill keepaspect"
+        );
+        assert_eq!(
+            player.get_property("panscan").unwrap().as_f64(),
+            Some(1.0),
+            "{file_name} Fill panscan"
+        );
+        assert_eq!(
+            player.get_property("video-zoom").unwrap().as_f64(),
+            Some(0.0),
+            "{file_name} Fill zoom"
+        );
+        assert_cinema_subtitles_visible(&player, track_id, &format!("{file_name} Fill"));
+
+        // Zoom 115%: log2 exponent, aspect kept, no pan-scan.
+        player
+            .apply_cinema_display(&CinemaDisplay {
+                mode: "zoom".into(),
+                zoom_percent: 115.0,
+                ..CinemaDisplay::default()
+            })
+            .unwrap();
+        assert_eq!(
+            player.get_property("keepaspect").unwrap().as_bool(),
+            Some(true),
+            "{file_name} Zoom keepaspect"
+        );
+        assert_eq!(
+            player.get_property("panscan").unwrap().as_f64(),
+            Some(0.0),
+            "{file_name} Zoom panscan"
+        );
+        let zoom = player.get_property("video-zoom").unwrap().as_f64().unwrap();
+        let expected_zoom = 1.15_f64.log2();
+        assert!(
+            (zoom - expected_zoom).abs() < 1e-6,
+            "{file_name} Zoom video-zoom was {zoom}, expected {expected_zoom}"
+        );
+        assert_cinema_subtitles_visible(&player, track_id, &format!("{file_name} Zoom"));
+
+        if let Some(expected_crop) = encoded_crop {
+            // Manual crop of the 10% top/bottom black borders encoded in the file.
+            let crop_fit = CinemaDisplay {
+                mode: "fit".into(),
+                crop_top_percent: 10.0,
+                crop_bottom_percent: 10.0,
+                ..CinemaDisplay::default()
+            };
+            player.apply_cinema_display(&crop_fit).unwrap();
+            assert_eq!(
+                player.get_property("video-crop").unwrap().as_str(),
+                Some(expected_crop),
+                "{file_name} manual crop"
+            );
+            wait_until(Duration::from_secs(3), || {
+                player
+                    .get_property("video-out-params")
+                    .ok()
+                    .map(|out| {
+                        out.get("crop-h").and_then(|value| value.as_i64()) == Some(216)
+                            && out.get("crop-y").and_then(|value| value.as_i64()) == Some(27)
+                    })
+                    .unwrap_or(false)
+            });
+            assert_cinema_subtitles_visible(&player, track_id, "Encoded Bars Fit + crop");
+
+            // Crop also applies with Fill and Zoom; subtitles stay visible.
+            player
+                .apply_cinema_display(&CinemaDisplay {
+                    mode: "fill".into(),
+                    ..crop_fit.clone()
+                })
+                .unwrap();
+            assert_eq!(
+                player.get_property("panscan").unwrap().as_f64(),
+                Some(1.0),
+                "Encoded Bars Fill + crop panscan"
+            );
+            assert_eq!(
+                player.get_property("video-crop").unwrap().as_str(),
+                Some(expected_crop),
+                "Encoded Bars Fill + crop must keep the manual crop"
+            );
+            assert_cinema_subtitles_visible(&player, track_id, "Encoded Bars Fill + crop");
+
+            player
+                .apply_cinema_display(&CinemaDisplay {
+                    mode: "zoom".into(),
+                    zoom_percent: 115.0,
+                    ..crop_fit.clone()
+                })
+                .unwrap();
+            let zoom_with_crop = player.get_property("video-zoom").unwrap().as_f64().unwrap();
+            assert!(
+                (zoom_with_crop - expected_zoom).abs() < 1e-6,
+                "Encoded Bars Zoom + crop video-zoom was {zoom_with_crop}"
+            );
+            assert_eq!(
+                player.get_property("video-crop").unwrap().as_str(),
+                Some(expected_crop),
+                "Encoded Bars Zoom + crop must keep the manual crop"
+            );
+            assert_cinema_subtitles_visible(&player, track_id, "Encoded Bars Zoom + crop");
+
+            // Reset crop restores the full source frame.
+            player.apply_cinema_display(&CinemaDisplay::default()).unwrap();
+            let reset_crop = player.get_property("video-crop").unwrap();
+            assert!(
+                reset_crop.is_null() || reset_crop.as_str() == Some(""),
+                "reset crop must clear video-crop, was {reset_crop}"
+            );
+            let params = player.get_property("video-params").unwrap();
+            assert_eq!(
+                params.get("h").and_then(|value| value.as_i64()),
+                Some(height),
+                "crop reset must keep the source height"
+            );
+            assert_cinema_subtitles_visible(&player, track_id, "Encoded Bars reset crop");
+        }
+
+        // Display changes never pause or restart playback.
+        let after = player.snapshot();
+        assert!(!after.paused, "{file_name}: display changes must not pause playback");
+        assert!(
+            after.position_ms >= start_position,
+            "{file_name}: display changes must not reset playback (before {start_position}, after {})",
+            after.position_ms
+        );
+        assert!(
+            after.position_ms - start_position < 8_000,
+            "{file_name}: playback should continue normally"
+        );
+        player.dispose();
+    }
 }

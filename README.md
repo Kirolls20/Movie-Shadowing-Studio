@@ -185,6 +185,18 @@ Arabic SRT):
   and shows a visible warning that it may distort the image. Manual crop top/bottom (0–30%)
   uses MPV `video-crop` on the original source size (never modifies the file); a live crop was
   also observed in the MPV log and reset cleanly.
+- **Display modes on 4:3, 21:9 and encoded-bar movies**: generated test MKVs with embedded
+  subtitles (960×720 4:3, 1680×720 21:9, and 1280×720 with a 1280×576 picture plus 72 px encoded
+  black bars top/bottom) were checked in the debug build. 4:3 Fit pillarboxed the complete
+  frame, Fill cropped the top/bottom edges with proportions kept, and Zoom 115% magnified with
+  proportions kept. 21:9 Fit letterboxed the complete frame, Fill cropped the sides, and Zoom
+  115% magnified with proportions kept. Two-line subtitles stayed visible in all captured mode
+  screenshots. On the encoded-bar movie, Fit showed the full frame with the encoded bars, and
+  manual Crop top / Crop bottom at 15% applied `video-crop="1280x504+0+108"` (the slider commit
+  changed the draft 10% to 15%); the cropped picture was shown in Fit and full-bleed in Fill
+  Screen with the bars removed, with subtitles still visible, and Reset crop cleared
+  `video-crop` back to the full frame. The source MKV SHA-256 hashes were identical before and
+  after the checks.
 - **Chrome collapses when idle**: while playing or paused, 2.6 s after the last mouse activity
   the controls fade out while the reserved dock and windowed top bar collapse (300 ms). The MPV
   surface grew from 1920×1000 to 1920×1080 in fullscreen (`Window size: 1920x1080` in the MPV
@@ -225,9 +237,10 @@ Arabic SRT):
   imported file again without adding a duplicate external MPV track.
 - **Automated tests**: Rust covers audio track parsing, real MPV audio-track switching without
   pause/seek reset, cinema subtitle style properties, real MPV display properties for Fit/Fill/
-  Stretch/Zoom/pan/crop/reset without interrupting playback, deduplication of auto-loaded and
+  Stretch/Zoom/pan/crop/reset without interrupting playback, Fit/Fill/Zoom with manual crop and
+  subtitle visibility on 4:3, 21:9 and encoded-bar clips, deduplication of auto-loaded and
   app-added external subtitles, and settings clamping/persistence. Python covers the new
-  clear-selection endpoint. `cargo test` reports 51 passing tests, `pytest backend/tests` 45,
+  clear-selection endpoint. `cargo test` reports 52 passing tests, `pytest backend/tests` 45,
   frontend 30, and `tsc --noEmit` + `vite build` pass.
 
 Not verified by hand: live OpenSubtitles search/download (still needs credentials); a movie with
@@ -237,10 +250,12 @@ menu was checked with Inception's single real AAC track); 4K HDR playback in Cin
 2.5-hour viewing session for memory/CPU measurements; pause-on-minimize in the UI (wired in
 `lib.rs` and configurable in Settings); the error/ended cards in Cinema Mode (covered by existing
 player event tests and shared logic); restore of a moved/multi-monitor window position (size and
-maximized state are restored; position is left to Windows); display modes on 4:3 and 21:9 movie
-files, monitor aspect ratios other than 16:9, and the visual output of Stretch in the app (Stretch
-property changes are covered by the real-MPV Rust test; Fit, Fill Screen, Zoom, pan, crop reset and
-fullscreen sizing were checked on the 2.39:1 Inception file).
+maximized state are restored; position is left to Windows); the visual output of Stretch in the
+app and monitor aspect ratios other than 16:9 (Stretch property changes are covered by the
+real-MPV Rust test; Fit, Fill Screen, Zoom, pan, crop reset and fullscreen sizing were checked on
+the 2.39:1 Inception file, and generated 4:3, 21:9 and encoded-bar test movies covered Fit/Fill/
+Zoom, manual crop and subtitle visibility; Fill and Zoom on the encoded-bar movie and the final
+4:3 Zoom frame are covered by the real-MPV test and MPV property logs rather than a screenshot).
 
 Known Cinema Mode design limitations:
 - MPV renders into a native child window above the WebView, so HTML controls cannot be drawn on
