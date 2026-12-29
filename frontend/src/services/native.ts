@@ -10,13 +10,17 @@ import type {
   CinemaSubtitleStyle,
   Diagnostics,
   LibraryMovie,
+  LiveSubtitleStatus,
   PlayerEvent,
   PlayerState,
   SubtitleBackendInfo,
-  VideoBounds,
+  CropDetection,
+  SurfaceLayout,
+  VideoTransform,
 } from "../types";
 
 export const PLAYER_EVENT_NAME = "player:event";
+export const LIVE_SUBTITLES_EVENT = "live-subtitles:status";
 export const CINEMA_ACTIVITY_EVENT = "cinema:activity";
 export type CinemaActivity = "move" | "doubleClick";
 
@@ -67,13 +71,14 @@ export const nativeApi = {
   playerReloadSubtitle: (): Promise<void> => invoke<void>("player_reload_subtitle"),
   playerRemoveSubtitle: (trackId: number): Promise<void> =>
     invoke<void>("player_remove_subtitle", { trackId }),
-  playerSetBounds: (bounds: VideoBounds): Promise<void> =>
-    invoke<void>("player_set_bounds", {
-      x: bounds.x,
-      y: bounds.y,
-      width: bounds.width,
-      height: bounds.height,
-    }),
+  playerSetSurfaceLayout: (layout: SurfaceLayout): Promise<void> =>
+    invoke<void>("player_set_surface_layout", { layout }),
+  videoTransformGet: (movieId: number): Promise<VideoTransform> =>
+    invoke<VideoTransform>("video_transform_get", { movieId }),
+  videoTransformSave: (movieId: number, transform: VideoTransform): Promise<void> =>
+    invoke<void>("video_transform_save", { movieId, transform }),
+  videoDetectBlackBars: (movieId: number): Promise<CropDetection> =>
+    invoke<CropDetection>("video_detect_black_bars", { movieId }),
   setFullscreen: (enabled: boolean): Promise<boolean> => invoke<boolean>("set_fullscreen", { enabled }),
   /** Hides or restores the native MPV surface while an HTML dialog covers the video area. */
   playerSetSurfaceVisible: (visible: boolean): Promise<void> =>
@@ -82,7 +87,15 @@ export const nativeApi = {
   // Subtitles backend (Python/FastAPI sidecar): parsing, segments, offset.
   subtitleBackendInfo: (): Promise<SubtitleBackendInfo> => invoke<SubtitleBackendInfo>("subtitle_backend_info"),
 
+  // Live subtitles: made from the movie's own audio while it plays.
+  liveSubtitlesStart: (): Promise<void> => invoke<void>("live_subtitles_start"),
+  liveSubtitlesStop: (): Promise<void> => invoke<void>("live_subtitles_stop"),
+  liveSubtitlesStatus: (): Promise<LiveSubtitleStatus> =>
+    invoke<LiveSubtitleStatus>("live_subtitles_status"),
+
   // Events
+  onLiveSubtitles: (handler: (status: LiveSubtitleStatus) => void): Promise<UnlistenFn> =>
+    listen<LiveSubtitleStatus>(LIVE_SUBTITLES_EVENT, (event) => handler(event.payload)),
   onPlayerEvent: (handler: (event: PlayerEvent) => void): Promise<UnlistenFn> =>
     listen<PlayerEvent>(PLAYER_EVENT_NAME, (event) => handler(event.payload)),
   /** Mouse activity over the native video surface in Cinema Mode. */

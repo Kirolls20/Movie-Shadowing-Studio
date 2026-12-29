@@ -65,7 +65,9 @@ fn still_active(generation: u64) -> bool {
 fn watch_loop(app: AppHandle, generation: u64) {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT,
+    };
     use std::time::Instant;
 
     let mut last_pos: Option<(i32, i32)> = None;
@@ -78,9 +80,9 @@ fn watch_loop(app: AppHandle, generation: u64) {
         if ok {
             let inside_video = |x: i32, y: i32| -> bool {
                 let state = app.state::<AppState>();
-                let (suppressed, bounds) = {
+                let (suppressed, bounds, cutouts) = {
                     let slot = lock_player(&state);
-                    (slot.surface_suppressed, slot.pending_bounds)
+                    (slot.surface_suppressed, slot.pending_bounds, slot.cutouts.clone())
                 };
                 if suppressed {
                     return false;
@@ -91,6 +93,14 @@ fn watch_loop(app: AppHandle, generation: u64) {
                 let Some(window) = app.get_webview_window("main") else {
                     return false;
                 };
+                // Ignore the mouse while another window covers the video.
+                let Ok(main_hwnd) = window.hwnd() else {
+                    return false;
+                };
+                let top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+                if top as isize != main_hwnd.0 as isize {
+                    return false;
+                }
                 // inner_position is the client-area origin in physical screen pixels;
                 // pending_bounds is relative to that client area in the same units.
                 let Ok(origin) = window.inner_position() else {
@@ -98,7 +108,16 @@ fn watch_loop(app: AppHandle, generation: u64) {
                 };
                 let rel_x = x - origin.x;
                 let rel_y = y - origin.y;
-                rel_x >= bx && rel_x < bx + bw && rel_y >= by && rel_y < by + bh
+                // Floating controls belong to the WebView, not to the picture.
+                let on_controls = cutouts.iter().any(|hole| {
+                    let (hx, hy) = (rel_x - bx - hole.x, rel_y - by - hole.y);
+                    hx >= 0 && hx < hole.width && hy >= 0 && hy < hole.height
+                });
+                !on_controls
+                    && rel_x >= bx
+                    && rel_x < bx + bw
+                    && rel_y >= by
+                    && rel_y < by + bh
             };
 
             let moved = last_pos.map_or(true, |(x, y)| x != point.x || y != point.y);

@@ -1,4 +1,6 @@
 use crate::services::db::Database;
+use crate::services::embed::Cutout;
+use crate::services::live_subtitles::LiveSubtitles;
 use crate::services::mpv::{MpvPlayer, MpvSnapshot, PlayerEvent};
 use crate::services::pybackend::PythonBackend;
 use crate::services::settings::{AppSettings, SettingsStore};
@@ -10,6 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const EVENT_PLAYER: &str = "player:event";
+pub const EVENT_LIVE_SUBTITLES: &str = "live-subtitles:status";
 pub const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_millis(2000);
 pub const VOLUME_SAVE_INTERVAL: Duration = Duration::from_millis(600);
 
@@ -33,6 +36,10 @@ pub struct PlayerSlot {
     pub surface_suppressed: bool,
     pub last_volume_save: Option<Instant>,
     pub pending_bounds: Option<(i32, i32, i32, i32)>,
+    /// Holes in the video surface where floating controls are visible.
+    pub cutouts: Vec<Cutout>,
+    /// Height covered by controls at the bottom of the video surface.
+    pub bottom_inset: i32,
 }
 
 pub struct AppState {
@@ -46,6 +53,7 @@ pub struct AppState {
     pub player: Mutex<PlayerSlot>,
     /// Python (FastAPI) sidecar for subtitle parsing and persistence.
     pub py_backend: PythonBackend,
+    pub live_subtitles: LiveSubtitles,
 }
 
 /// Player state returned to the frontend.
@@ -144,6 +152,11 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
     let state = app.state::<AppState>();
     match event {
         PlayerEvent::Time { position_ms } => {
+            let speed = {
+                let slot = lock_player(&state);
+                slot.player.as_ref().map_or(1.0, |player| player.snapshot().speed)
+            };
+            state.live_subtitles.on_time(*position_ms, speed);
             let to_save = {
                 let mut slot = lock_player(&state);
                 slot.last_position_ms = *position_ms;
@@ -223,6 +236,8 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
             }
         }
         PlayerEvent::MpvExited { .. } => {
+            let live = state.live_subtitles.clone();
+            std::thread::spawn(move || live.stop(false));
             set_surface_visible(app, false);
             let mut slot = lock_player(&state);
             slot.player = None;
@@ -344,7 +359,8 @@ pub fn save_window_preferences(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if window.is_minimized().unwrap_or(false) {
+    // The fullscreen size is not a window size: keep the last saved layout.
+    if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
     }
     let maximized = window.is_maximized().unwrap_or(false);
@@ -407,4 +423,5 @@ pub fn shutdown(app: &AppHandle) {
     }
     crate::commands::cinema::stop_mouse_watch();
     state.py_backend.stop();
+    state.live_subtitles.shutdown();
 }

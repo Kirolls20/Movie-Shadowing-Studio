@@ -26,11 +26,7 @@ fn defaults_are_sensible() {
     assert_eq!(settings.cinema_subtitle_vertical_position, 8);
     assert_eq!(settings.cinema_subtitle_max_width, 80);
     assert_eq!(settings.cinema_display_mode, "fit");
-    assert_eq!(settings.cinema_zoom_percent, 100);
-    assert_eq!(settings.cinema_pan_x_percent, 0);
-    assert_eq!(settings.cinema_pan_y_percent, 0);
-    assert_eq!(settings.cinema_crop_top_percent, 0);
-    assert_eq!(settings.cinema_crop_bottom_percent, 0);
+    assert!(!settings.cinema_auto_crop);
     assert_eq!(settings.window_width, 1280);
     assert_eq!(settings.window_height, 800);
     assert!(!settings.window_maximized);
@@ -51,11 +47,7 @@ fn cinema_preferences_persist_and_are_clamped() {
         cinema_subtitle_vertical_position: 14,
         cinema_subtitle_max_width: 65,
         cinema_display_mode: "zoom".into(),
-        cinema_zoom_percent: 140,
-        cinema_pan_x_percent: -25,
-        cinema_pan_y_percent: 30,
-        cinema_crop_top_percent: 8,
-        cinema_crop_bottom_percent: 10,
+        cinema_auto_crop: true,
         window_width: 1600,
         window_height: 900,
         window_maximized: true,
@@ -74,11 +66,7 @@ fn cinema_preferences_persist_and_are_clamped() {
     assert_eq!(loaded.cinema_subtitle_vertical_position, 14);
     assert_eq!(loaded.cinema_subtitle_max_width, 65);
     assert_eq!(loaded.cinema_display_mode, "zoom");
-    assert_eq!(loaded.cinema_zoom_percent, 140);
-    assert_eq!(loaded.cinema_pan_x_percent, -25);
-    assert_eq!(loaded.cinema_pan_y_percent, 30);
-    assert_eq!(loaded.cinema_crop_top_percent, 8);
-    assert_eq!(loaded.cinema_crop_bottom_percent, 10);
+    assert!(loaded.cinema_auto_crop);
     assert_eq!(loaded.window_width, 1600);
     assert_eq!(loaded.window_height, 900);
     assert!(loaded.window_maximized);
@@ -93,11 +81,8 @@ fn cinema_preferences_persist_and_are_clamped() {
         cinema_subtitle_vertical_position: 99,
         cinema_subtitle_max_width: 5,
         cinema_display_mode: "warp".into(),
-        cinema_zoom_percent: 999,
-        cinema_pan_x_percent: -500,
-        cinema_pan_y_percent: 500,
-        cinema_crop_top_percent: 99,
-        cinema_crop_bottom_percent: 99,
+        live_subtitle_language: "en; rm".into(),
+        live_subtitle_quality: "huge".into(),
         window_width: 10,
         window_height: 10,
         ..AppSettings::default()
@@ -112,11 +97,8 @@ fn cinema_preferences_persist_and_are_clamped() {
     assert_eq!(bad.cinema_subtitle_vertical_position, 40);
     assert_eq!(bad.cinema_subtitle_max_width, 40);
     assert_eq!(bad.cinema_display_mode, "fit");
-    assert_eq!(bad.cinema_zoom_percent, 300);
-    assert_eq!(bad.cinema_pan_x_percent, -100);
-    assert_eq!(bad.cinema_pan_y_percent, 100);
-    assert_eq!(bad.cinema_crop_top_percent, 30);
-    assert_eq!(bad.cinema_crop_bottom_percent, 30);
+    assert_eq!(bad.live_subtitle_language, "auto");
+    assert_eq!(bad.live_subtitle_quality, "accurate");
     assert_eq!(bad.window_width, 1024);
     assert_eq!(bad.window_height, 660);
 }

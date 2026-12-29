@@ -120,7 +120,7 @@ export function CinemaTimeline({ positionMs, durationMs, disabled, onSeek }: Cin
     >
       {previewMs != null && max > 0 && (
         <span
-          className="pointer-events-none absolute bottom-[22px] z-10 -translate-x-1/2 rounded-md border border-white/10 bg-black/90 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white shadow-lg"
+          className="pointer-events-none absolute bottom-[14px] z-10 -translate-x-1/2 rounded-md border border-white/10 bg-black/90 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white shadow-lg"
           style={{ left: `${Math.min(96, Math.max(4, (previewMs / max) * 100))}%` }}
         >
           {formatTime(previewMs)}

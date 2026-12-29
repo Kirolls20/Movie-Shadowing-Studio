@@ -198,8 +198,6 @@ function LearningPlayer({
       ) {
         return;
       }
-      const playingNow =
-        study.playbackState.isSessionActive && !study.playbackState.isPausedAtSegmentEnd;
       switch (event.key) {
         case "ArrowLeft":
           event.preventDefault();
@@ -215,8 +213,7 @@ function LearningPlayer({
           if (tag === "button") return;
           event.preventDefault();
           event.stopImmediatePropagation();
-          if (playingNow) study.pause();
-          else study.playSelected();
+          study.togglePlayPause();
           break;
         case "Enter":
           if (tag === "button" || tag === "a") return;
@@ -252,8 +249,7 @@ function LearningPlayer({
     study.previous,
     study.next,
     study.replay,
-    study.playSelected,
-    study.pause,
+    study.togglePlayPause,
     study.toggleRepeat,
     study.exit,
     study.playbackState.isSessionActive,

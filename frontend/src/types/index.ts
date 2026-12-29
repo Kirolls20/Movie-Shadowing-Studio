@@ -38,14 +38,25 @@ export interface AppSettings {
   cinemaSubtitleVerticalPosition: number;
   cinemaSubtitleMaxWidth: number;
   cinemaDisplayMode: CinemaDisplayMode;
-  cinemaZoomPercent: number;
-  cinemaPanXPercent: number;
-  cinemaPanYPercent: number;
-  cinemaCropTopPercent: number;
-  cinemaCropBottomPercent: number;
+  /** Detect and crop encoded black borders when a movie opens. */
+  cinemaAutoCrop: boolean;
+  /** Spoken language for live subtitles, or "auto". */
+  liveSubtitleLanguage: string;
+  liveSubtitleQuality: "accurate" | "fast";
   windowWidth: number;
   windowHeight: number;
   windowMaximized: boolean;
+}
+
+/** Subtitles made from the movie's sound while it plays. */
+export interface LiveSubtitleStatus {
+  state: "off" | "starting" | "active" | "error";
+  language: string | null;
+  /** Model in use; "fast" when memory is too low for "accurate". */
+  quality: "accurate" | "fast" | null;
+  /** This PC cannot keep up at the current speed. */
+  behind: boolean;
+  message: string | null;
 }
 
 export interface Movie {
@@ -99,12 +110,30 @@ export interface AudioTrack {
 export type CinemaDisplayMode = "fit" | "fill" | "stretch" | "zoom";
 
 export interface CinemaDisplay {
-  mode: string;
+  mode: CinemaDisplayMode;
   zoomPercent: number;
   panXPercent: number;
   panYPercent: number;
   cropTopPercent: number;
   cropBottomPercent: number;
+  cropLeftPercent: number;
+  cropRightPercent: number;
+}
+
+/** Zoom, position and crop saved for one movie. */
+export interface VideoTransform extends Omit<CinemaDisplay, "mode"> {
+  /** `null`: never decided, "auto": border detection, "manual": the user. */
+  cropSource: "auto" | "manual" | null;
+}
+
+/** Result of looking for black borders encoded in the movie picture. */
+export interface CropDetection {
+  status: "found" | "none" | "uncertain";
+  cropTopPercent: number;
+  cropBottomPercent: number;
+  cropLeftPercent: number;
+  cropRightPercent: number;
+  usableSamples: number;
 }
 
 /** Appearance sent to MPV for cinema subtitles drawn over the picture. */
@@ -190,6 +219,8 @@ export interface SubtitlePlaybackState {
   playbackSessionId: number;
   /** True while a sentence session is active (playing, paused mid-sentence, or repeating). */
   isSessionActive: boolean;
+  /** True while MPV is paused, including a pause halfway through a sentence. */
+  isPlayerPaused: boolean;
 }
 
 export type PlayerStatus = "idle" | "loading" | "playing" | "paused" | "ended" | "error";
@@ -238,6 +269,18 @@ export interface VideoBounds {
   y: number;
   width: number;
   height: number;
+}
+
+/** A rounded hole in the video surface, relative to the surface. */
+export interface VideoCutout extends VideoBounds {
+  radius: number;
+}
+
+/** Video surface rectangle plus the controls floating over it (physical pixels). */
+export interface SurfaceLayout extends VideoBounds {
+  cutouts: VideoCutout[];
+  /** Height covered by controls at the bottom; subtitles stay above it. */
+  bottomInset: number;
 }
 
 export interface SubtitleBackendInfo {

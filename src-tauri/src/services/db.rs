@@ -1,4 +1,5 @@
 use crate::error::{AppError, AppResult};
+use crate::services::display::VideoTransform;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -35,6 +36,14 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../database/migrations/0003_subtitle_discovery.sql"
+        )),
+    },
+    Migration {
+        version: 4,
+        name: "movie_display",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../database/migrations/0004_movie_display.sql"
         )),
     },
 ];
@@ -360,6 +369,57 @@ impl Database {
             )
             .optional()?;
         Ok(progress)
+    }
+
+    /// Zoom, position and crop saved for a movie (defaults when none exist).
+    pub fn get_video_transform(&self, movie_id: i64) -> AppResult<VideoTransform> {
+        let conn = self.lock()?;
+        let transform = conn
+            .query_row(
+                "SELECT zoom_percent, pan_x_percent, pan_y_percent, crop_top_percent, \
+                 crop_bottom_percent, crop_left_percent, crop_right_percent, crop_source \
+                 FROM movie_display WHERE movie_id = ?1",
+                params![movie_id],
+                |row| {
+                    Ok(VideoTransform {
+                        zoom_percent: row.get(0)?,
+                        pan_x_percent: row.get(1)?,
+                        pan_y_percent: row.get(2)?,
+                        crop_top_percent: row.get(3)?,
+                        crop_bottom_percent: row.get(4)?,
+                        crop_left_percent: row.get(5)?,
+                        crop_right_percent: row.get(6)?,
+                        crop_source: row.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(transform.unwrap_or_default().normalized())
+    }
+
+    pub fn save_video_transform(&self, movie_id: i64, transform: &VideoTransform) -> AppResult<()> {
+        let value = transform.clone().normalized();
+        let conn = self.lock()?;
+        conn.execute(
+            &format!(
+                "INSERT OR REPLACE INTO movie_display (movie_id, zoom_percent, pan_x_percent, \
+                 pan_y_percent, crop_top_percent, crop_bottom_percent, crop_left_percent, \
+                 crop_right_percent, crop_source, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW})"
+            ),
+            params![
+                movie_id,
+                value.zoom_percent,
+                value.pan_x_percent,
+                value.pan_y_percent,
+                value.crop_top_percent,
+                value.crop_bottom_percent,
+                value.crop_left_percent,
+                value.crop_right_percent,
+                value.crop_source,
+            ],
+        )?;
+        Ok(())
     }
 
     /// Creates or updates the single progress row for a movie.

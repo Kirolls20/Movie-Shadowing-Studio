@@ -603,13 +603,13 @@ fn applies_cinema_subtitle_style_to_mpv_properties() {
         vertical_position: 10.0,
         max_width: 70,
     };
-    player.apply_cinema_subtitle_style(&style, 120).unwrap();
+    player.apply_cinema_subtitle_style(&style).unwrap();
     assert_eq!(player.get_property("sub-font").unwrap().as_str(), Some("Georgia"));
     assert_eq!(player.get_property("sub-font-size").unwrap().as_f64(), Some(48.0));
     // MPV reports colors in canonical #AARRGGBB form.
     assert_eq!(player.get_property("sub-color").unwrap().as_str(), Some("#FFFFE9A6"));
     assert_eq!(player.get_property("sub-pos").unwrap().as_f64(), Some(90.0));
-    assert_eq!(player.get_property("sub-margin-x").unwrap().as_i64(), Some(120));
+    assert_eq!(player.get_property("sub-margin-x").unwrap().as_i64(), Some(192));
     assert_eq!(player.get_property("sub-border-style").unwrap().as_str(), Some("background-box"));
     // 0.45 * 255 rounds to 0x73 in MPV's #AARRGGBB syntax.
     assert_eq!(player.get_property("sub-back-color").unwrap().as_str(), Some("#73000000"));
@@ -621,7 +621,7 @@ fn applies_cinema_subtitle_style_to_mpv_properties() {
         text_color: "#bad".into(),
         ..style
     };
-    player.apply_cinema_subtitle_style(&outlined, 0).unwrap();
+    player.apply_cinema_subtitle_style(&outlined).unwrap();
     assert_eq!(player.get_property("sub-border-style").unwrap().as_str(), Some("outline-and-shadow"));
     assert_eq!(player.get_property("sub-color").unwrap().as_str(), Some("#FFBBAADD"));
 
@@ -759,6 +759,8 @@ fn cinema_display_modes_apply_mpv_properties_without_interrupting_playback() {
             pan_y_percent: 999.0,
             crop_top_percent: -5.0,
             crop_bottom_percent: -5.0,
+            crop_left_percent: -5.0,
+            crop_right_percent: f64::NAN,
         })
         .unwrap();
     assert_eq!(player.get_property("keepaspect").unwrap().as_bool(), Some(true));
@@ -954,7 +956,7 @@ fn cinema_display_modes_keep_aspect_crop_and_subtitles_for_4_3_21_9_and_encoded_
             .id;
         player.select_subtitle(Some(track_id)).unwrap();
         player
-            .apply_cinema_subtitle_style(&cinema_test_subtitle_style(), 100)
+            .apply_cinema_subtitle_style(&cinema_test_subtitle_style())
             .unwrap();
         wait_until(Duration::from_secs(5), || player.snapshot().subtitle_visible);
         wait_until(Duration::from_secs(10), || player.snapshot().position_ms >= 200);

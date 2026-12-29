@@ -9,11 +9,15 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePlayer } from "../../hooks/usePlayer";
 import { useSettings } from "../../hooks/useSettings";
+import type { useVideoDisplay } from "../../hooks/useVideoDisplay";
+import type { DetectionStatus } from "../../services/videoDisplayController";
 import type { CinemaDisplayMode, SubtitleFileSummary } from "../../types";
 import { cn } from "../../utils/cn";
+import { LiveSubtitleOptions } from "./LiveSubtitleOptions";
+import { isLiveOn } from "../../utils/liveSubtitles";
 import { languageName, trackDisplayName } from "../../utils/subtitles";
 
 export type CinemaSettingsTab = "subtitles" | "display" | "audio" | "appearance";
@@ -52,16 +56,25 @@ const DISPLAY_MODES: {
   },
 ];
 
-const DISPLAY_DEFAULTS = {
-  cinemaDisplayMode: "fit" as CinemaDisplayMode,
-  cinemaZoomPercent: 100,
-  cinemaPanXPercent: 0,
-  cinemaPanYPercent: 0,
-  cinemaCropTopPercent: 0,
-  cinemaCropBottomPercent: 0,
+const CROP_EDGES = [
+  { key: "cropTopPercent", label: "Crop top" },
+  { key: "cropBottomPercent", label: "Crop bottom" },
+  { key: "cropLeftPercent", label: "Crop left" },
+  { key: "cropRightPercent", label: "Crop right" },
+] as const;
+
+const DETECTION_MESSAGES: Record<DetectionStatus, string | null> = {
+  idle: null,
+  running: "Checking scenes across the movie…",
+  found: "Black bars found and cropped. Reset crop brings them back.",
+  none: "This movie has no encoded black bars.",
+  uncertain:
+    "No reliable result: scenes may be too dark or the format changes. Adjust the edges yourself.",
+  failed: "The movie could not be checked. Adjust the edges yourself.",
 };
 
 interface CinemaSettingsPanelProps {
+  videoDisplay: ReturnType<typeof useVideoDisplay>;
   tab: CinemaSettingsTab;
   onTabChange: (tab: CinemaSettingsTab) => void;
   onClose: () => void;
@@ -138,6 +151,7 @@ function SettingSlider({
   max,
   step = 1,
   suffix,
+  onPreview,
   onCommit,
 }: {
   label: string;
@@ -146,14 +160,19 @@ function SettingSlider({
   max: number;
   step?: number;
   suffix?: string;
+  /** Called while dragging, before the value is committed. */
+  onPreview?: (value: number) => void;
   onCommit: (value: number) => void;
 }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => {
     setDraft(value);
   }, [value]);
+  const previewed = useRef(false);
   const commit = () => {
-    if (draft !== value) onCommit(draft);
+    if (draft === value && !previewed.current) return;
+    previewed.current = false;
+    onCommit(draft);
   };
   const percent = ((draft - min) / Math.max(1, max - min)) * 100;
   return (
@@ -161,7 +180,7 @@ function SettingSlider({
       <div className="mb-1.5 flex items-center justify-between text-[11px]">
         <span className="text-white/65">{label}</span>
         <span className="tabular-nums text-white/85">
-          {Math.round(step < 1 ? draft * 100 : draft)}
+          {max <= 1 ? Math.round(draft * 100) : Math.round(draft * 10) / 10}
           {suffix}
         </span>
       </div>
@@ -172,7 +191,14 @@ function SettingSlider({
         step={step}
         value={draft}
         aria-label={label}
-        onChange={(event) => setDraft(Number(event.target.value))}
+        onChange={(event) => {
+          const next = Number(event.target.value);
+          setDraft(next);
+          if (onPreview) {
+            previewed.current = true;
+            onPreview(next);
+          }
+        }}
         onPointerUp={commit}
         onKeyUp={commit}
         onBlur={commit}
@@ -185,6 +211,7 @@ function SettingSlider({
 }
 
 export function CinemaSettingsPanel({
+  videoDisplay,
   tab,
   onTabChange,
   onClose,
@@ -198,10 +225,38 @@ export function CinemaSettingsPanel({
 }: CinemaSettingsPanelProps) {
   const player = usePlayer();
   const { settings, updateSettings } = useSettings();
-  const { subtitleTracks, audioTracks, subtitleError } = player.state;
+  const { subtitleTracks, audioTracks, subtitleError, live } = player.state;
   if (!settings) return null;
+  const { controller: display, transform, detection } = videoDisplay;
+  const detectionMessage = DETECTION_MESSAGES[detection];
   const activeTrack = subtitleTracks.find((track) => track.selected) ?? null;
-  const subtitlesOn = activeTrack != null;
+  const liveOn = isLiveOn(live);
+  const subtitlesOn = activeTrack != null || liveOn;
+  const sources = [
+    {
+      label: "Off",
+      active: !subtitlesOn,
+      disabled: false,
+      hint: "No subtitles",
+      choose: () => onSelectSubtitle(null),
+    },
+    {
+      label: "Track or file",
+      active: activeTrack != null,
+      disabled: subtitleTracks.length === 0 && !externalFiles.some((file) => file.fileExists),
+      hint: activeTrack ? trackDisplayName(activeTrack) : "Subtitles in the movie or from a file",
+      choose: onEnableSubtitles,
+    },
+    {
+      label: "Live (AI)",
+      active: liveOn,
+      disabled: false,
+      hint: "Made from the movie's own sound while it plays",
+      choose: () => {
+        if (!liveOn) void player.setLiveSubtitles(true);
+      },
+    },
+  ];
   const fontOptions = FONT_FAMILIES.includes(settings.cinemaSubtitleFontFamily)
     ? FONT_FAMILIES
     : [settings.cinemaSubtitleFontFamily, ...FONT_FAMILIES];
@@ -210,7 +265,8 @@ export function CinemaSettingsPanel({
     <div
       role="dialog"
       aria-label="Cinema settings"
-      className="flex h-full flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-[#0d0f13]/95 shadow-[0_-18px_50px_rgba(0,0,0,0.55)] backdrop-blur-xl"
+      data-video-cutout="bottom"
+      className="flex h-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d0f13]"
       onDoubleClick={(event) => event.stopPropagation()}
     >
       <div className="flex shrink-0 items-center gap-1.5 border-b border-white/[0.08] px-3.5 py-2">
@@ -255,38 +311,35 @@ export function CinemaSettingsPanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
         {tab === "subtitles" && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2.5">
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-white">Subtitles</p>
-                <p className="mt-0.5 text-[11px] text-white/45">
-                  {subtitlesOn
-                    ? activeTrack
-                      ? trackDisplayName(activeTrack)
-                      : "On"
-                    : "Off"}
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={subtitlesOn}
-                aria-label="Show subtitles"
-                onClick={() => (subtitlesOn ? onSelectSubtitle(null) : onEnableSubtitles())}
-                className={cn(
-                  "relative h-5 w-9 shrink-0 rounded-full transition-colors",
-                  subtitlesOn ? "bg-[#e8edf5]" : "bg-white/15",
-                )}
-              >
-                <span
+            <div
+              role="radiogroup"
+              aria-label="Subtitle source"
+              className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.07] bg-white/[0.03] p-1"
+            >
+              {sources.map((source) => (
+                <button
+                  key={source.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={source.active}
+                  disabled={source.disabled}
+                  title={source.hint}
+                  onClick={source.choose}
                   className={cn(
-                    "absolute top-0.5 h-4 w-4 rounded-full bg-[#0d0f13] shadow transition-transform",
-                    subtitlesOn ? "translate-x-[18px]" : "translate-x-0.5",
+                    "truncate rounded-lg px-2 py-2 text-xs font-medium transition-colors disabled:opacity-40",
+                    source.active
+                      ? "bg-white/15 text-white"
+                      : "text-white/60 hover:bg-white/[0.06] hover:text-white",
                   )}
-                />
-              </button>
+                >
+                  {source.label}
+                </button>
+              ))}
             </div>
 
-            {subtitleError && (
+            {(liveOn || live.state === "error") && <LiveSubtitleOptions variant="cinema" />}
+
+            {subtitleError && live.state !== "error" && (
               <p className="rounded-lg border border-red-400/25 bg-red-400/10 px-2.5 py-1.5 text-[11px] text-red-200/90">
                 {subtitleError}
               </p>
@@ -452,16 +505,7 @@ export function CinemaSettingsPanel({
                       key={mode.value}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => {
-                        if (mode.value === "zoom" && settings.cinemaZoomPercent <= 100) {
-                          void updateSettings({
-                            cinemaDisplayMode: "zoom",
-                            cinemaZoomPercent: 115,
-                          });
-                        } else {
-                          void updateSettings({ cinemaDisplayMode: mode.value });
-                        }
-                      }}
+                      onClick={() => void updateSettings({ cinemaDisplayMode: mode.value })}
                       className={cn(
                         "flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
                         active
@@ -500,13 +544,7 @@ export function CinemaSettingsPanel({
                     <p className="text-[11px] font-medium text-white/80">Zoom &amp; position</p>
                     <button
                       type="button"
-                      onClick={() =>
-                        void updateSettings({
-                          cinemaZoomPercent: 100,
-                          cinemaPanXPercent: 0,
-                          cinemaPanYPercent: 0,
-                        })
-                      }
+                      onClick={() => display.resetVideoTransform()}
                       className="inline-flex items-center gap-1 rounded-md border border-white/12 px-2 py-0.5 text-[10px] text-white/65 hover:bg-white/[0.06] hover:text-white"
                     >
                       <RotateCcw size={11} />
@@ -515,28 +553,31 @@ export function CinemaSettingsPanel({
                   </div>
                   <SettingSlider
                     label="Zoom"
-                    value={settings.cinemaZoomPercent}
+                    value={transform.zoomPercent}
                     min={100}
                     max={300}
                     step={5}
                     suffix="%"
-                    onCommit={(value) => void updateSettings({ cinemaZoomPercent: value })}
+                    onPreview={(value) => display.setZoomLevel(value, false)}
+                    onCommit={(value) => display.setZoomLevel(value)}
                   />
                   <SettingSlider
                     label="Horizontal position"
-                    value={settings.cinemaPanXPercent}
+                    value={transform.panXPercent}
                     min={-100}
                     max={100}
                     suffix="%"
-                    onCommit={(value) => void updateSettings({ cinemaPanXPercent: value })}
+                    onPreview={(value) => display.setVideoPosition({ panXPercent: value }, false)}
+                    onCommit={(value) => display.setVideoPosition({ panXPercent: value })}
                   />
                   <SettingSlider
                     label="Vertical position"
-                    value={settings.cinemaPanYPercent}
+                    value={transform.panYPercent}
                     min={-100}
                     max={100}
                     suffix="%"
-                    onCommit={(value) => void updateSettings({ cinemaPanYPercent: value })}
+                    onPreview={(value) => display.setVideoPosition({ panYPercent: value }, false)}
+                    onCommit={(value) => display.setVideoPosition({ panYPercent: value })}
                   />
                 </div>
               )}
@@ -548,47 +589,84 @@ export function CinemaSettingsPanel({
                   </p>
                   <button
                     type="button"
-                    onClick={() =>
-                      void updateSettings({
-                        cinemaCropTopPercent: 0,
-                        cinemaCropBottomPercent: 0,
-                      })
-                    }
+                    onClick={() => display.clearCrop()}
                     className="inline-flex items-center gap-1 rounded-md border border-white/12 px-2 py-0.5 text-[10px] text-white/65 hover:bg-white/[0.06] hover:text-white"
                   >
                     <RotateCcw size={11} />
                     Reset crop
                   </button>
                 </div>
-                <SettingSlider
-                  label="Crop top"
-                  value={settings.cinemaCropTopPercent}
-                  min={0}
-                  max={30}
-                  suffix="%"
-                  onCommit={(value) => void updateSettings({ cinemaCropTopPercent: value })}
-                />
-                <SettingSlider
-                  label="Crop bottom"
-                  value={settings.cinemaCropBottomPercent}
-                  min={0}
-                  max={30}
-                  suffix="%"
-                  onCommit={(value) => void updateSettings({ cinemaCropBottomPercent: value })}
-                />
+                <div className="flex items-center justify-between gap-3">
+                  <span id="auto-crop-label" className="text-[11px] text-white/65">
+                    Remove them automatically when a movie opens
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.cinemaAutoCrop}
+                    aria-labelledby="auto-crop-label"
+                    onClick={() => {
+                      if (settings.cinemaAutoCrop) display.dropAutomaticCrop();
+                      else display.startAutomaticCrop();
+                      void updateSettings({ cinemaAutoCrop: !settings.cinemaAutoCrop });
+                    }}
+                    className={cn(
+                      "relative h-5 w-9 shrink-0 rounded-full transition-colors",
+                      settings.cinemaAutoCrop ? "bg-[#e8edf5]" : "bg-white/15",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "absolute left-0 top-0.5 h-4 w-4 rounded-full bg-[#0d0f13] shadow transition-transform",
+                        settings.cinemaAutoCrop ? "translate-x-[18px]" : "translate-x-0.5",
+                      )}
+                    />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={detection === "running"}
+                    onClick={() => void display.detectBlackBars("manual")}
+                    className="shrink-0 rounded-lg border border-white/12 px-2.5 py-1 text-[11px] text-white/75 hover:bg-white/[0.06] hover:text-white disabled:opacity-45"
+                  >
+                    <span className="block text-[11px]">Detect black bars</span>
+                  </button>
+                  <p className="text-[10px] leading-snug text-white/55" aria-live="polite">
+                    {detectionMessage}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                  {CROP_EDGES.map((edge) => (
+                    <SettingSlider
+                      key={edge.key}
+                      label={edge.label}
+                      value={transform[edge.key]}
+                      min={0}
+                      max={30}
+                      step={0.5}
+                      suffix="%"
+                      onPreview={(value) => display.setCrop({ [edge.key]: value }, false)}
+                      onCommit={(value) => display.setCrop({ [edge.key]: value })}
+                    />
+                  ))}
+                </div>
                 <p className="text-[10px] leading-snug text-white/35">
-                  Only for black bars stored inside the video file. It never changes the
-                  original file. Use Original / Fit to see the full frame.
+                  Only for black bars stored inside the video file, which is never changed.
+                  Dark scenes can hide the real edge, so check the result.
                 </p>
               </div>
 
               <div className="flex items-center justify-between gap-2 px-1">
                 <span className="text-[10px] text-white/35">
-                  Display preferences are saved automatically.
+                  The mode is saved for all movies; zoom and crop for this movie.
                 </span>
                 <button
                   type="button"
-                  onClick={() => void updateSettings(DISPLAY_DEFAULTS)}
+                  onClick={() => {
+                    display.resetAll();
+                    void updateSettings({ cinemaDisplayMode: "fit" });
+                  }}
                   className="rounded-lg border border-white/12 px-2.5 py-1 text-[11px] text-white/65 hover:bg-white/[0.06] hover:text-white"
                 >
                   Reset display

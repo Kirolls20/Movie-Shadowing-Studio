@@ -39,6 +39,7 @@ def env(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> BackendEnv:
         "0001_initial_schema.sql",
         "0002_subtitles.sql",
         "0003_subtitle_discovery.sql",
+        "0004_movie_display.sql",
     ):
         sql = (ROOT_DIR / "database" / "migrations" / migration).read_text(encoding="utf-8")
         conn.executescript(sql)

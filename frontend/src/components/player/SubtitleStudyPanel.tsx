@@ -76,7 +76,8 @@ export function SubtitleStudyPanel({
   const highlightSoft = hexToRgba(highlight, 0.22, "106, 164, 255");
   const highlightBorder = hexToRgba(highlight, 0.85, "106, 164, 255");
 
-  const playing = state.isSessionActive && !state.isPausedAtSegmentEnd;
+  const playing =
+    state.isSessionActive && !state.isPausedAtSegmentEnd && !state.isPlayerPaused;
   const repeatSummary =
     state.isRepeating || state.isSessionActive
       ? state.playbackMode === "repeatCount"
@@ -263,8 +264,7 @@ export function SubtitleStudyPanel({
         <button
           type="button"
           onClick={() => {
-            if (playing) study.pause();
-            else study.playSelected();
+            study.togglePlayPause();
           }}
           disabled={study.segments.length === 0}
           className="rounded bg-accent px-2.5 py-1 text-xs font-medium text-app hover:bg-accent-hover disabled:opacity-40"

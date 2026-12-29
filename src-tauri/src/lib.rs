@@ -7,7 +7,7 @@ use services::db::Database;
 use services::settings::SettingsStore;
 use state::{AppState, PlayerSlot};
 use std::sync::{Arc, Mutex};
-use tauri::{LogicalSize, Manager, WindowEvent};
+use tauri::{Emitter, LogicalSize, Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -29,6 +29,15 @@ pub fn run() {
             std::fs::create_dir_all(&thumbnails_dir)?;
             std::fs::create_dir_all(&logs_dir)?;
 
+            let live_handle = handle.clone();
+            let live_subtitles = services::live_subtitles::LiveSubtitles::new(
+                &data_dir,
+                &logs_dir,
+                move |status| {
+                    let _ = live_handle.emit(state::EVENT_LIVE_SUBTITLES, status);
+                },
+            );
+
             let db_path = data_dir.join("movie_shadowing_studio.db");
             let db = Database::open(&db_path).map_err(|e| e.message)?;
 
@@ -45,6 +54,7 @@ pub fn run() {
                 db_path,
                 player: Mutex::new(PlayerSlot::default()),
                 py_backend: services::pybackend::PythonBackend::new(),
+                live_subtitles,
             });
             // Restore the last window size (or maximized state).
             if let Some(window) = app.get_webview_window("main") {
@@ -81,7 +91,10 @@ pub fn run() {
             commands::cinema::cinema_mouse_watch,
             commands::player::player_add_subtitle,
             commands::player::pick_subtitle_file,
-            commands::player::player_set_bounds,
+            commands::player::player_set_surface_layout,
+            commands::player::video_transform_get,
+            commands::player::video_transform_save,
+            commands::player::video_detect_black_bars,
             commands::player::player_set_surface_visible,
             commands::player::set_fullscreen,
             commands::player::player_set_pause_at,
@@ -89,6 +102,9 @@ pub fn run() {
             commands::player::player_reload_subtitle,
             commands::player::player_remove_subtitle,
             commands::subtitles::subtitle_backend_info,
+            commands::subtitles::live_subtitles_start,
+            commands::subtitles::live_subtitles_stop,
+            commands::subtitles::live_subtitles_status,
             commands::settings::settings_get,
             commands::settings::settings_update,
             commands::settings::app_diagnostics,

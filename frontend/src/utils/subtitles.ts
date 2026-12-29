@@ -1,7 +1,7 @@
 import type { SubtitleTrack } from "../types";
 
 /** ISO 639-1 language names shown in the subtitle track picker. */
-const LANGUAGE_NAMES: Record<string, string> = {
+export const LANGUAGE_NAMES: Record<string, string> = {
   af: "Afrikaans",
   ar: "Arabic",
   bg: "Bulgarian",

@@ -10,6 +10,7 @@ import type {
   SubtitleSegment,
 } from "../types";
 import { usePlayer } from "./usePlayer";
+import { isLiveOn } from "../utils/liveSubtitles";
 import { useSettings } from "./useSettings";
 
 export interface SubtitleStudyApi {
@@ -33,8 +34,7 @@ export interface SubtitleStudyApi {
   adjustOffset: (deltaMs: number) => Promise<void>;
   selectSegment: (segmentId: string) => void;
   replay: () => void;
-  playSelected: () => void;
-  pause: () => void;
+  togglePlayPause: () => void;
   previous: () => void;
   next: () => void;
   setMode: (mode: SubtitlePlaybackState["playbackMode"]) => void;
@@ -42,6 +42,9 @@ export interface SubtitleStudyApi {
   toggleRepeat: () => void;
   exit: () => void;
 }
+
+/** Stable reference, so effects do not re-run on every render without a study file. */
+const NO_SEGMENTS: SubtitleSegment[] = [];
 
 function errorText(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
@@ -98,7 +101,7 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
   }
   const controller = controllerRef.current;
 
-  const segments = detail?.segments ?? [];
+  const segments = detail?.segments ?? NO_SEGMENTS;
   const selectedTrack = player.state.subtitleTracks.find((t) => t.selected) ?? null;
   const embeddedSelected = !!selectedTrack && !selectedTrack.external;
 
@@ -254,12 +257,27 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     }
   }, []);
 
+  // Live subtitles replace the file's track for a while. That is not the user
+  // choosing "Off", so the study file stays. After live subtitles, MPV needs a
+  // moment to report the restored track.
+  const liveOn = isLiveOn(player.state.live);
+  const [liveSettled, setLiveSettled] = useState(true);
+  useEffect(() => {
+    if (liveOn) {
+      setLiveSettled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setLiveSettled(true), 500);
+    return () => window.clearTimeout(timer);
+  }, [liveOn]);
+
   // When the user selects an external subtitle track in MPV, parse it into
   // study sentences too (import into the backend if not already present).
   // The guard is keyed on movie + track identity so MPV track-list refreshes
   // do not re-import the same file, but a real selection change does.
   useEffect(() => {
     if (movieId == null || loadedMovieId !== movieId) return;
+    if (liveOn || !liveSettled) return;
     if (lastTrackListRef.current === player.state.subtitleTracks) return;
     lastTrackListRef.current = player.state.subtitleTracks;
     const selected = player.state.subtitleTracks.find((t) => t.selected) ?? null;
@@ -320,6 +338,8 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     loadedMovieId,
     markSelectedFromPlayer,
     player.state.status,
+    liveOn,
+    liveSettled,
   ]);
 
   // Loads a downloaded subtitle into MPV first; only then marks it selected.
@@ -480,8 +500,7 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
 
   const selectSegment = useCallback((id: string) => void controller.selectSegment(id), [controller]);
   const replay = useCallback(() => void controller.replay(), [controller]);
-  const playSelected = useCallback(() => void controller.playSelected(), [controller]);
-  const pause = useCallback(() => void controller.pausePlayback(), [controller]);
+  const togglePlayPause = useCallback(() => void controller.togglePlayPause(), [controller]);
   const previous = useCallback(() => void controller.previous(), [controller]);
   const next = useCallback(() => void controller.next(), [controller]);
   const setMode = useCallback(
@@ -518,8 +537,7 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     adjustOffset,
     selectSegment,
     replay,
-    playSelected,
-    pause,
+    togglePlayPause,
     previous,
     next,
     setMode,

@@ -1,6 +1,9 @@
+pub mod cropdetect;
 pub mod db;
+pub mod display;
 pub mod embed;
 pub mod library;
+pub mod live_subtitles;
 pub mod media;
 pub mod mpv;
 pub mod pybackend;

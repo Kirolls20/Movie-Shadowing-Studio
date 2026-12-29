@@ -8,13 +8,14 @@ import {
   type ReactNode,
 } from "react";
 import { videoPlayerService } from "../services/videoPlayerService";
-import type { PlayerEvent, PlayerState, VideoBounds } from "../types";
+import type { LiveSubtitleStatus, PlayerEvent, PlayerState } from "../types";
 import { errorMessage } from "../utils/errors";
 
 export interface PlayerUiState extends PlayerState {
   /** Non-fatal subtitle problem shown in the controls bar; playback continues. */
   subtitleError: string | null;
   fullscreen: boolean;
+  live: LiveSubtitleStatus;
 }
 
 export const INITIAL_PLAYER_STATE: PlayerUiState = {
@@ -37,6 +38,7 @@ export const INITIAL_PLAYER_STATE: PlayerUiState = {
   error: null,
   subtitleError: null,
   fullscreen: false,
+  live: { state: "off", language: null, quality: null, behind: false, message: null },
 };
 
 type Action =
@@ -47,6 +49,7 @@ type Action =
   | { type: "event"; event: PlayerEvent }
   | { type: "set-fullscreen"; fullscreen: boolean }
   | { type: "subtitle-error"; message: string | null }
+  | { type: "live"; status: LiveSubtitleStatus }
   | { type: "reset" };
 
 export function applyPlayerEvent(state: PlayerUiState, event: PlayerEvent): PlayerUiState {
@@ -150,6 +153,8 @@ function reducer(state: PlayerUiState, action: Action): PlayerUiState {
       return { ...state, fullscreen: action.fullscreen };
     case "subtitle-error":
       return { ...state, subtitleError: action.message };
+    case "live":
+      return { ...state, live: action.status };
     case "reset":
       return { ...INITIAL_PLAYER_STATE, volume: state.volume, speed: state.speed };
     case "event":
@@ -171,13 +176,14 @@ export interface PlayerContextValue {
   toggleSubtitleVisibility: () => Promise<void>;
   /** Selects a subtitle track by id, or turns subtitles off with `null`. */
   selectSubtitleTrack: (trackId: number | null) => Promise<void>;
+  /** Live subtitles on or off. On again applies changed options. */
+  setLiveSubtitles: (enabled: boolean) => Promise<void>;
   /** Selects an audio track by MPV track id. */
   selectAudioTrack: (trackId: number) => Promise<void>;
   /** Mutes or restores the last audible volume. */
   toggleMute: () => Promise<void>;
   /** Opens the subtitle file picker and loads the chosen file into the player. */
   addSubtitleFile: () => Promise<void>;
-  setVideoBounds: (bounds: VideoBounds) => Promise<void>;
   setFullscreen: (enabled: boolean) => Promise<void>;
 }
 
@@ -208,6 +214,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       unsubscribe();
     };
   }, []);
+
+  useEffect(
+    () => videoPlayerService.watchLiveSubtitles((status) => dispatch({ type: "live", status })),
+    [],
+  );
 
   const run = useCallback(async (action: () => Promise<unknown>) => {
     try {
@@ -314,6 +325,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const setLiveSubtitles = useCallback(async (enabled: boolean) => {
+    try {
+      await videoPlayerService.setLiveSubtitles(enabled);
+      dispatch({ type: "subtitle-error", message: null });
+    } catch (caught) {
+      dispatch({ type: "subtitle-error", message: errorMessage(caught) });
+    }
+  }, []);
+
   const selectAudioTrack = useCallback(async (trackId: number) => {
     try {
       await videoPlayerService.selectAudio(trackId);
@@ -333,10 +353,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     } catch (caught) {
       dispatch({ type: "subtitle-error", message: errorMessage(caught) });
     }
-  }, []);
-
-  const setVideoBounds = useCallback(async (bounds: VideoBounds) => {
-    await videoPlayerService.setVideoBounds(bounds).catch(() => undefined);
   }, []);
 
   const setFullscreen = useCallback(async (enabled: boolean) => {
@@ -360,10 +376,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setSubtitleVisibility,
       toggleSubtitleVisibility,
       selectSubtitleTrack,
+      setLiveSubtitles,
       selectAudioTrack,
       toggleMute,
       addSubtitleFile,
-      setVideoBounds,
       setFullscreen,
     }),
     [
@@ -379,10 +395,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setSubtitleVisibility,
       toggleSubtitleVisibility,
       selectSubtitleTrack,
+      setLiveSubtitles,
       selectAudioTrack,
       toggleMute,
       addSubtitleFile,
-      setVideoBounds,
       setFullscreen,
     ],
   );

@@ -177,6 +177,72 @@ describe("SubtitlePlaybackController", () => {
     expect(port.calls).toContain("boundary:null");
   });
 
+  it("keeps the session when its own seek jumps far, even with late old positions", async () => {
+    const { port, controller } = makeController();
+    controller.setSegments([SEGMENTS[0], segment(1, 10000, 14000)]);
+    controller.onPlayerEvent({ type: "time", positionMs: 1200 });
+    await controller.selectSegment("file-1#1");
+    controller.onPlayerEvent({ type: "time", positionMs: 1240 });
+    controller.onPlayerEvent({ type: "time", positionMs: 10000 });
+    await flush();
+    expect(controller.getState()).toMatchObject({ isSessionActive: true, selectedSegmentId: "file-1#1" });
+    expect(port.calls).not.toContain("boundary:null");
+    // A real manual seek after landing still cancels the session.
+    controller.onPlayerEvent({ type: "time", positionMs: 1500 });
+    await flush();
+    expect(controller.getState().isSessionActive).toBe(false);
+    expect(port.calls).toContain("boundary:null");
+  });
+
+  it("keeps repeating a sentence longer than two seconds", async () => {
+    const { port, controller } = makeController();
+    controller.setSegments([segment(0, 10000, 14000)]);
+    controller.setMode("repeat");
+    await controller.selectSegment("file-1#0");
+    for (let pass = 1; pass <= 3; pass += 1) {
+      for (const positionMs of [10000, 11500, 13000, 14000]) {
+        controller.onPlayerEvent({ type: "time", positionMs });
+      }
+      controller.onPlayerEvent({ type: "pauseAtReached", token: port.nextToken, positionMs: 14000 });
+      await flush();
+      expect(controller.getState()).toMatchObject({ isSessionActive: true, completedRepetitions: pass });
+    }
+    expect(port.calls).not.toContain("boundary:null");
+  });
+
+  it("still detects a manual seek after its own seek failed", async () => {
+    const { port, controller } = makeController();
+    port.seek = async () => {
+      throw new Error("seek failed");
+    };
+    controller.onPlayerEvent({ type: "time", positionMs: 1200 });
+    await controller.selectSegment(SEGMENTS[2].id);
+    controller.onPlayerEvent({ type: "time", positionMs: 60000 });
+    await flush();
+    expect(controller.getState().isSessionActive).toBe(false);
+  });
+
+  it("resumes a sentence paused halfway without restarting it", async () => {
+    const { port, controller } = makeController();
+    await controller.selectSegment(SEGMENTS[0].id);
+    await controller.togglePlayPause();
+    controller.onPlayerEvent({ type: "paused", paused: true });
+    await controller.togglePlayPause();
+    controller.onPlayerEvent({ type: "paused", paused: false });
+    await controller.togglePlayPause();
+    expect(port.calls).toEqual(["boundary:2000", "seek:1000", "play", "pause", "play", "pause"]);
+  });
+
+  it("does not notify listeners when only the segments change", () => {
+    const { controller } = makeController();
+    let notifications = 0;
+    controller.subscribe(() => {
+      notifications += 1;
+    });
+    controller.setSegments([]);
+    expect(notifications).toBe(0);
+  });
+
   it("exits sentence repetition mode", async () => {
     const { controller } = makeController();
     await controller.selectSegment(SEGMENTS[0].id);

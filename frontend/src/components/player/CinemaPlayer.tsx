@@ -14,17 +14,19 @@ import { usePlayerHotkeys } from "../../hooks/usePlayerHotkeys";
 import { useSettings } from "../../hooks/useSettings";
 import type { SubtitleStudyApi } from "../../hooks/useSubtitleStudy";
 import { useVideoBounds } from "../../hooks/useVideoBounds";
+import { useVideoDisplay } from "../../hooks/useVideoDisplay";
 import { subtitleService } from "../../services/subtitleService";
 import { videoPlayerService } from "../../services/videoPlayerService";
-import type { CinemaDisplay, CinemaSubtitleStyle, SubtitleFileSummary } from "../../types";
+import type { CinemaSubtitleStyle, SubtitleFileSummary } from "../../types";
 import { cn } from "../../utils/cn";
+import { isLiveOn } from "../../utils/liveSubtitles";
 import { formatTime } from "../../utils/format";
 import { CinemaControls } from "./CinemaControls";
 import type { CinemaSettingsTab } from "./CinemaSettingsPanel";
 
-const DOCK_HEIGHT = 80;
-const DOCK_HEIGHT_EXPANDED = 376;
 const CONTROLS_HIDE_DELAY_MS = 2600;
+/** Matches the fade of the floating controls. */
+const CONTROLS_FADE_MS = 200;
 
 interface CinemaPlayerProps {
   movieId: number;
@@ -34,10 +36,10 @@ interface CinemaPlayerProps {
 }
 
 /**
- * Immersive Cinema Mode. The movie is rendered by MPV directly into the
- * surface rectangle; subtitles are drawn by MPV over the picture with the
- * user's cinema style. The WebView only provides the slim top bar, the
- * reserved control dock below the picture and the opening/error/ended states.
+ * Immersive Cinema Mode. MPV renders the movie and its subtitles into a native
+ * surface that always covers the whole area. The top bar, controls and settings
+ * float over the picture through holes in that surface, so showing or hiding
+ * them never resizes the video.
  */
 export function CinemaPlayer({
   movieId,
@@ -50,8 +52,8 @@ export function CinemaPlayer({
   const { settings, updateSettings } = useSettings();
   const { state } = player;
 
-  const surfaceRef = useVideoBounds<HTMLDivElement>(movieId != null);
   const isPlaying = state.status === "playing";
+  const playerOpen = state.status !== "idle" && state.status !== "error";
   const controllable = state.status !== "idle" && state.status !== "loading" && state.status !== "error";
   const canSeek = controllable && state.durationMs != null && state.durationMs > 0;
 
@@ -63,9 +65,22 @@ export function CinemaPlayer({
 
   const hideTimer = useRef<number | null>(null);
   const feedbackTimer = useRef<number | null>(null);
-  // The reserved dock and windowed top bar collapse together with the control
-  // fade so the native MPV surface can fill the whole window/display.
   const chromeCollapsed = !controlsVisible && !settingsOpen && !findOpen;
+  // The holes open at once and close only after the controls have faded out.
+  const [cutoutsVisible, setCutoutsVisible] = useState(true);
+  useEffect(() => {
+    if (!chromeCollapsed) {
+      setCutoutsVisible(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setCutoutsVisible(false), CONTROLS_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [chromeCollapsed]);
+  const surfaceRef = useVideoBounds<HTMLDivElement>(
+    movieId != null,
+    cutoutsVisible,
+    `${settingsOpen}:${state.fullscreen}`,
+  );
   const lastSubtitleId = useRef<number | null>(null);
   const wakeRef = useRef<() => void>(() => undefined);
   const doubleClickRef = useRef<() => void>(() => undefined);
@@ -177,10 +192,8 @@ export function CinemaPlayer({
     };
   }, []);
 
-  // Apply subtitle appearance to MPV. A short delay lets the video bounds
-  // report settle after a resize or dock expansion so the max-width margin is
-  // computed from the current picture rectangle.
-  const layoutTick = useLayoutSettleTick(state.fullscreen, chromeCollapsed, settingsOpen);
+  // Apply subtitle appearance to MPV. Rust keeps it correct when the video
+  // area changes, so it is only sent when the user changes it.
   const style = useMemo<CinemaSubtitleStyle | null>(() => {
     if (!settings) return null;
     return {
@@ -200,41 +213,17 @@ export function CinemaPlayer({
     settings?.cinemaSubtitleMaxWidth,
   ]);
   useEffect(() => {
-    if (!style || state.status === "idle" || state.status === "error") return;
-    const timer = window.setTimeout(() => {
-      void videoPlayerService.applyCinemaSubtitleStyle(style).catch(() => undefined);
-    }, 70);
-    return () => window.clearTimeout(timer);
-  }, [style, state.status, layoutTick]);
+    if (!style || !playerOpen) return;
+    void videoPlayerService.applyCinemaSubtitleStyle(style).catch(() => undefined);
+  }, [style, playerOpen]);
 
-  // Apply the video display mode (Fit, Fill Screen, Stretch, Zoom), pan and
-  // manual crop through MPV. It is re-applied when the movie becomes ready so
-  // a crop can use the real source dimensions.
-  const display = useMemo<CinemaDisplay | null>(() => {
-    if (!settings) return null;
-    return {
-      mode: settings.cinemaDisplayMode,
-      zoomPercent: settings.cinemaZoomPercent,
-      panXPercent: settings.cinemaPanXPercent,
-      panYPercent: settings.cinemaPanYPercent,
-      cropTopPercent: settings.cinemaCropTopPercent,
-      cropBottomPercent: settings.cinemaCropBottomPercent,
-    };
-  }, [
-    settings?.cinemaDisplayMode,
-    settings?.cinemaZoomPercent,
-    settings?.cinemaPanXPercent,
-    settings?.cinemaPanYPercent,
-    settings?.cinemaCropTopPercent,
-    settings?.cinemaCropBottomPercent,
-  ]);
-  useEffect(() => {
-    if (!display || state.status === "idle" || state.status === "error") return;
-    const timer = window.setTimeout(() => {
-      void videoPlayerService.applyCinemaDisplay(display).catch(() => undefined);
-    }, 70);
-    return () => window.clearTimeout(timer);
-  }, [display, state.status, state.videoReady, layoutTick]);
+  // Display mode (Fit, Fill Screen, Stretch, Zoom), position and crop.
+  const videoDisplay = useVideoDisplay({
+    movieId,
+    mode: settings?.cinemaDisplayMode ?? null,
+    autoCrop: settings?.cinemaAutoCrop ?? false,
+    videoReady: state.videoReady,
+  });
 
   // Subtitle selection helpers that keep the saved backend selection in sync.
   const selectSubtitle = useCallback(
@@ -301,13 +290,19 @@ export function CinemaPlayer({
 
   const toggleSubtitles = useCallback(() => {
     if (!controllable) return;
-    if (activeSubtitle) {
+    if (activeSubtitle || isLiveOn(state.live)) {
       void player.setSubtitleVisibility(!state.subtitleVisible);
     } else {
       enableSubtitles();
     }
     wake();
-  }, [activeSubtitle, controllable, enableSubtitles, player, state.subtitleVisible, wake]);
+  }, [activeSubtitle, controllable, enableSubtitles, player, state.live, state.subtitleVisible, wake]);
+
+  // Details are in the settings panel, which may be closed.
+  useEffect(() => {
+    if (state.live.state === "starting") showFeedback("Starting live subtitles…");
+    if (state.live.state === "error") showFeedback("Live subtitles stopped");
+  }, [showFeedback, state.live.state]);
 
   // Playback actions with temporary feedback.
   const replayFromStart = useCallback(async () => {
@@ -426,12 +421,11 @@ export function CinemaPlayer({
   };
 
   const showOpening = !state.videoReady && state.status !== "error" && state.status !== "ended";
-  const dockHeight = settingsOpen ? DOCK_HEIGHT_EXPANDED : chromeCollapsed ? 0 : DOCK_HEIGHT;
 
   return (
     <div
       className={cn(
-        "relative flex h-full min-h-0 select-none flex-col overflow-hidden bg-black text-white",
+        "relative h-full min-h-0 select-none overflow-hidden bg-black text-white",
         state.fullscreen && "fixed inset-0 z-50",
         chromeCollapsed && "cursor-none",
       )}
@@ -441,9 +435,10 @@ export function CinemaPlayer({
       {!state.fullscreen && (
         <header
           className={cn(
-            "relative z-20 flex shrink-0 items-center gap-1.5 overflow-hidden border-b bg-[#08090b] px-2.5 transition-[height] duration-300 ease-out",
-            chromeCollapsed ? "h-0 border-transparent" : "h-12 border-white/[0.06]",
+            "absolute inset-x-2.5 top-2.5 z-20 flex h-12 items-center gap-1.5 overflow-hidden rounded-2xl border border-white/[0.07] bg-[#0b0c0f] px-2.5 transition-opacity duration-200 ease-out sm:inset-x-4",
+            chromeCollapsed && "pointer-events-none opacity-0",
           )}
+          data-video-cutout="top"
           aria-hidden={chromeCollapsed}
         >
           <button
@@ -489,7 +484,7 @@ export function CinemaPlayer({
         </header>
       )}
 
-      <div className="relative min-h-0 flex-1 bg-black">
+      <div className="absolute inset-0 bg-black">
         {/* The native MPV picture is placed exactly over this rectangle. */}
         <div
           ref={surfaceRef}
@@ -572,46 +567,42 @@ export function CinemaPlayer({
         </div>
       </div>
 
-      {/* Reserved control dock below the picture; MPV cannot be covered by HTML. */}
-      <div
-        className="relative z-20 shrink-0 overflow-hidden bg-[#070809] transition-[height] duration-300 ease-out"
-        style={{ height: dockHeight }}
-      >
-        <CinemaControls
-          visible={controlsVisible}
-          onOpenDisplay={openDisplayTab}
-          onActivity={wake}
-          feedback={
-            feedback ? (
-              <span className="rounded-full border border-white/10 bg-black/70 px-2.5 py-1 text-[11px] font-medium tabular-nums text-white/90 shadow-lg backdrop-blur-md">
-                {feedback}
-              </span>
-            ) : null
-          }
-          settingsOpen={settingsOpen}
-          settingsTab={settingsTab}
-          onToggleSettings={() => {
-            setSettingsTab("subtitles");
-            setSettingsOpen(true);
-          }}
-          onOpenSettingsTab={setSettingsTab}
-          onCloseSettings={() => setSettingsOpen(false)}
-          onSelectSubtitle={(trackId) => void selectSubtitle(trackId)}
-          onEnableSubtitles={enableSubtitles}
-          onToggleSubtitles={toggleSubtitles}
-          onOpenFind={openFind}
-          onImportSubtitle={() => {
-            setSettingsTab("subtitles");
-            void study.importFile();
-          }}
-          externalFiles={study.files}
-          onUseExternalFile={(file) => void useExternal(file)}
-          externalFileBusyId={externalBusyId}
-          onTogglePlay={togglePlay}
-          onSeekBy={seekBy}
-          onSeek={seekTo}
-        />
-      </div>
+      {/* Floats over the picture through holes in the native surface. */}
+      <CinemaControls
+        videoDisplay={videoDisplay}
+        visible={controlsVisible}
+        onOpenDisplay={openDisplayTab}
+        onActivity={wake}
+        feedback={
+          feedback ? (
+            <span className="rounded-full border border-white/10 bg-black/70 px-2.5 py-1 text-[11px] font-medium tabular-nums text-white/90 shadow-lg backdrop-blur-md">
+              {feedback}
+            </span>
+          ) : null
+        }
+        settingsOpen={settingsOpen}
+        settingsTab={settingsTab}
+        onToggleSettings={() => {
+          setSettingsTab("subtitles");
+          setSettingsOpen(true);
+        }}
+        onOpenSettingsTab={setSettingsTab}
+        onCloseSettings={() => setSettingsOpen(false)}
+        onSelectSubtitle={(trackId) => void selectSubtitle(trackId)}
+        onEnableSubtitles={enableSubtitles}
+        onToggleSubtitles={toggleSubtitles}
+        onOpenFind={openFind}
+        onImportSubtitle={() => {
+          setSettingsTab("subtitles");
+          void study.importFile();
+        }}
+        externalFiles={study.files}
+        onUseExternalFile={(file) => void useExternal(file)}
+        externalFileBusyId={externalBusyId}
+        onTogglePlay={togglePlay}
+        onSeekBy={seekBy}
+        onSeek={seekTo}
+      />
 
       {/* Find Subtitles is rendered by PlayerPage above this component. */}
       <span className="sr-only" aria-live="polite">
@@ -619,32 +610,4 @@ export function CinemaPlayer({
       </span>
     </div>
   );
-}
-
-/** Bumps once layout changes have settled (window resize, fullscreen or
- * chrome/menu transitions) so bounds-dependent subtitle margins and zoom
- * pan limits are recomputed from the final MPV rectangle. */
-function useLayoutSettleTick(
-  fullscreen: boolean,
-  chromeCollapsed: boolean,
-  settingsOpen: boolean,
-): number {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let timer: number | undefined;
-    const schedule = () => {
-      if (timer != null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => setTick((value) => value + 1), 320);
-    };
-    window.addEventListener("resize", schedule);
-    return () => {
-      if (timer != null) window.clearTimeout(timer);
-      window.removeEventListener("resize", schedule);
-    };
-  }, []);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setTick((value) => value + 1), 360);
-    return () => window.clearTimeout(timer);
-  }, [fullscreen, chromeCollapsed, settingsOpen]);
-  return tick;
 }

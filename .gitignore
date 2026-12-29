@@ -16,6 +16,10 @@ test-media/
 # (mpv.exe is larger than GitHub's 100 MB file limit)
 src-tauri/resources/mpv/
 
+# Live subtitles: created by scripts/setup-live-subtitles.ps1
+backend/.venv/
+backend/models/
+
 # Editor / OS
 .DS_Store
 Thumbs.db

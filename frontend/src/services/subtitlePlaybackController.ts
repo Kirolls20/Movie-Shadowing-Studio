@@ -31,6 +31,9 @@ export const MIN_REPEAT_COUNT = 2;
 export const MAX_REPEAT_COUNT = 10;
 export const DEFAULT_REPEAT_COUNT = 3;
 
+/** A larger jump between two position reports counts as a seek. */
+const SEEK_JUMP_MS = 2000;
+
 export const INITIAL_SUBTITLE_PLAYBACK_STATE: SubtitlePlaybackState = {
   selectedSegmentId: null,
   activeSegmentId: null,
@@ -41,6 +44,7 @@ export const INITIAL_SUBTITLE_PLAYBACK_STATE: SubtitlePlaybackState = {
   isPausedAtSegmentEnd: false,
   playbackSessionId: 0,
   isSessionActive: false,
+  isPlayerPaused: false,
 };
 
 type Listener = (state: SubtitlePlaybackState) => void;
@@ -54,6 +58,8 @@ export class SubtitlePlaybackController {
   private gateToken = 0;
   /** Media time of the currently armed boundary. */
   private armedTargetMs: number | null = null;
+  /** Target of the controller's own seek until MPV reports a position near it. */
+  private pendingSeekMs: number | null = null;
   /** Current session number; bumped on every new selection or cancel. */
   private session = 0;
   /** Serializes native calls so rapid clicking cannot interleave seeks/plays. */
@@ -70,8 +76,8 @@ export class SubtitlePlaybackController {
   }
 
   setSegments(segments: SubtitleSegment[]): void {
+    // Listeners are not notified: the playback state itself does not change.
     this.segments = [...segments];
-    this.update({});
   }
 
   subscribe(listener: Listener): () => void {
@@ -137,7 +143,13 @@ export class SubtitlePlaybackController {
       if (generation !== this.session) return;
       this.gateToken = token;
       this.armedTargetMs = boundaryMs;
-      await this.safe(() => this.port.seek(segment.startMs), undefined);
+      // Expect this jump, so it is not mistaken for a manual seek.
+      this.pendingSeekMs = segment.startMs;
+      const sought = await this.safe(async () => {
+        await this.port.seek(segment.startMs);
+        return true;
+      }, false);
+      if (!sought) this.pendingSeekMs = null;
       if (generation !== this.session) return;
       await this.safe(() => this.port.play(), undefined);
     });
@@ -209,13 +221,17 @@ export class SubtitlePlaybackController {
     });
   }
 
-  /** Space key: pause when a sentence session is running, otherwise play the sentence. */
+  /** Space key and Play button: pause a playing sentence, otherwise resume or play it. */
   togglePlayPause(): Promise<void> {
     const segment = this.selectedSegment();
     if (!segment) {
       return Promise.resolve();
     }
-    if (this.state.isSessionActive && !this.state.isPausedAtSegmentEnd) {
+    if (
+      this.state.isSessionActive &&
+      !this.state.isPausedAtSegmentEnd &&
+      !this.state.isPlayerPaused
+    ) {
       return this.pausePlayback();
     }
     return this.playSelected();
@@ -317,6 +333,7 @@ export class SubtitlePlaybackController {
   /** Fresh movie / closed player: clears the session but keeps mode preferences. */
   reset(): void {
     this.lastTimeMs = 0;
+    this.pendingSeekMs = null;
     this.session += 1;
     this.gateToken = 0;
     this.armedTargetMs = null;
@@ -352,6 +369,11 @@ export class SubtitlePlaybackController {
       case "time":
         this.handleTime(event.positionMs);
         break;
+      case "paused":
+        if (event.paused !== this.state.isPlayerPaused) {
+          this.update({ isPlayerPaused: event.paused });
+        }
+        break;
       case "loading":
       case "loaded":
         this.reset();
@@ -382,9 +404,15 @@ export class SubtitlePlaybackController {
 
   private handleTime(positionMs: number): void {
     if (this.segments.length === 0) return;
+    if (this.state.isSessionActive && this.pendingSeekMs != null) {
+      // Positions from before our own seek can still arrive; skip them.
+      if (Math.abs(positionMs - this.pendingSeekMs) > SEEK_JUMP_MS) return;
+      this.pendingSeekMs = null;
+      this.lastTimeMs = positionMs;
+    }
     // Detect a manual seek during an active sentence session: a jump larger
     // than two seconds cancels repetition (the armed boundary is cleared).
-    if (this.state.isSessionActive && Math.abs(positionMs - this.lastTimeMs) > 2000 && this.lastTimeMs > 0) {
+    if (this.state.isSessionActive && Math.abs(positionMs - this.lastTimeMs) > SEEK_JUMP_MS && this.lastTimeMs > 0) {
       void this.onManualSeek(positionMs);
       this.lastTimeMs = positionMs;
       return;

@@ -7,6 +7,7 @@
 //! to MPV.
 
 use crate::error::{AppError, AppResult};
+use crate::services::live_subtitles::LIVE_FILE_NAME;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -89,6 +90,12 @@ pub fn parse_track_list(value: &Value) -> Vec<SubtitleTrack> {
         let Some(id) = item.get("id").and_then(Value::as_i64) else {
             continue;
         };
+        let file_name =
+            non_empty_string(item.get("external-filename")).and_then(|p| file_name_of(&p));
+        // Live subtitles have their own switch and are not a file to choose.
+        if file_name.as_deref() == Some(LIVE_FILE_NAME) {
+            continue;
+        }
         let lang = non_empty_string(item.get("lang"))
             .filter(|tag| !tag.eq_ignore_ascii_case("und"));
         let external = item
@@ -118,7 +125,7 @@ pub fn parse_track_list(value: &Value) -> Vec<SubtitleTrack> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             selected,
-            file_name: non_empty_string(item.get("external-filename")).and_then(|p| file_name_of(&p)),
+            file_name,
             external_filename: non_empty_string(item.get("external-filename")),
             codec: non_empty_string(item.get("codec")),
         });

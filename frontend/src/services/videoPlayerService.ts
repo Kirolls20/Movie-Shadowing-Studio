@@ -4,9 +4,12 @@
 import type {
   CinemaDisplay,
   CinemaSubtitleStyle,
+  LiveSubtitleStatus,
   PlayerEvent,
   PlayerState,
-  VideoBounds,
+  CropDetection,
+  SurfaceLayout,
+  VideoTransform,
 } from "../types";
 import { nativeApi, type CinemaActivity } from "./native";
 
@@ -100,6 +103,29 @@ export class VideoPlayerService {
   }
 
   /** Selects a subtitle track by id, or turns subtitles off with `null`. */
+  /** Turns live subtitles on (again with current settings) or off. */
+  async setLiveSubtitles(enabled: boolean): Promise<void> {
+    await (enabled ? nativeApi.liveSubtitlesStart() : nativeApi.liveSubtitlesStop());
+  }
+
+  /** Reports the current status and every change until the result is called. */
+  watchLiveSubtitles(listener: (status: LiveSubtitleStatus) => void): () => void {
+    let stopped = false;
+    const unlisten = nativeApi.onLiveSubtitles((status) => {
+      if (!stopped) listener(status);
+    });
+    unlisten
+      .then(() => nativeApi.liveSubtitlesStatus())
+      .then((status) => {
+        if (!stopped) listener(status);
+      })
+      .catch(() => undefined);
+    return () => {
+      stopped = true;
+      void unlisten.then((stop) => stop()).catch(() => undefined);
+    };
+  }
+
   async selectSubtitle(trackId: number | null): Promise<void> {
     await nativeApi.playerSelectSubtitle(trackId);
   }
@@ -179,8 +205,23 @@ export class VideoPlayerService {
     return state.durationMs;
   }
 
-  async setVideoBounds(bounds: VideoBounds): Promise<void> {
-    await nativeApi.playerSetBounds(bounds);
+  /** Places the native video surface and the holes for floating controls. */
+  async setSurfaceLayout(layout: SurfaceLayout): Promise<void> {
+    await nativeApi.playerSetSurfaceLayout(layout);
+  }
+
+  /** Zoom, position and crop saved for a movie. */
+  async getVideoTransform(movieId: number): Promise<VideoTransform> {
+    return nativeApi.videoTransformGet(movieId);
+  }
+
+  async saveVideoTransform(movieId: number, transform: VideoTransform): Promise<void> {
+    await nativeApi.videoTransformSave(movieId, transform);
+  }
+
+  /** Looks for encoded black borders in the open movie (takes a few seconds). */
+  async detectBlackBars(movieId: number): Promise<CropDetection> {
+    return nativeApi.videoDetectBlackBars(movieId);
   }
 
   async setFullscreen(enabled: boolean): Promise<boolean> {

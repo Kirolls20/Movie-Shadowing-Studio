@@ -216,6 +216,48 @@ fn clearing_or_replacing_the_gate_ignores_stale_sentence_ends() {
     player.dispose();
 }
 
+#[test]
+fn choosing_an_earlier_sentence_while_playing_does_not_pause_before_the_seek() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = generate_clip(dir.path(), "Earlier Clip.mp4", 20);
+    let (player, events) = spawn_test_player();
+    open_loaded(&player, &events, &video);
+
+    for round in 0..3 {
+        player.seek_ms(8000).unwrap();
+        player.set_paused(false).unwrap();
+        wait_until(Duration::from_secs(5), || {
+            player.snapshot().position_ms > 8100
+        });
+
+        // The new sentence end is already behind the playback position. The
+        // seek follows a moment later, like separate calls from the UI.
+        let token = player.set_pause_at(Some(2000));
+        std::thread::sleep(Duration::from_millis(150));
+        player.seek_ms(1500).unwrap();
+        player.set_paused(false).unwrap();
+
+        let reached = wait_for_event(&events, EVENT_TIMEOUT, |event| {
+            matches!(event, PlayerEvent::PauseAtReached { .. })
+        });
+        match reached {
+            PlayerEvent::PauseAtReached {
+                token: got_token,
+                position_ms,
+            } => {
+                assert_eq!(got_token, token, "round {round}");
+                assert!(
+                    (2000..=2300).contains(&position_ms),
+                    "round {round}: paused at {position_ms} ms instead of the sentence end"
+                );
+            }
+            _ => unreachable!(),
+        }
+        wait_until(Duration::from_secs(3), || player.snapshot().paused);
+    }
+    player.dispose();
+}
+
 // ---------------------------------------------------------------------------
 // Subtitle delay (synchronization), reload and remove
 // ---------------------------------------------------------------------------

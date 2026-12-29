@@ -12,8 +12,10 @@ import {
 import { usePlayer } from "../../hooks/usePlayer";
 import { cn } from "../../utils/cn";
 import { formatSpeed, formatTime, nearestSpeed } from "../../utils/format";
+import { isLiveOn } from "../../utils/liveSubtitles";
 import { trackDisplayName } from "../../utils/subtitles";
 import { IconButton } from "../common/IconButton";
+import { LiveSubtitleOptions } from "./LiveSubtitleOptions";
 import { SeekBar } from "./SeekBar";
 import { VolumeControl } from "./VolumeControl";
 
@@ -29,6 +31,7 @@ export function PlayerControls({ className }: { className?: string }) {
     setVolume,
     setSubtitleVisibility,
     selectSubtitleTrack,
+    setLiveSubtitles,
     addSubtitleFile,
     setFullscreen,
   } = usePlayer();
@@ -38,10 +41,13 @@ export function PlayerControls({ className }: { className?: string }) {
   const canSeek = !busy && state.durationMs != null && state.durationMs > 0;
   const subtitleTracks = state.subtitleTracks;
   const selectedSubtitle = subtitleTracks.find((track) => track.selected) ?? null;
+  const liveOn = isLiveOn(state.live);
+  const hasSubtitle = liveOn || selectedSubtitle != null;
 
   return (
     <div className={cn("flex flex-col gap-2", className)}>
-      {state.subtitleError && (
+      {(liveOn || state.live.state === "error") && <LiveSubtitleOptions variant="app" />}
+      {state.subtitleError && state.live.state !== "error" && (
         <p role="alert" className="truncate text-xs text-danger" title={state.subtitleError}>
           {state.subtitleError}
         </p>
@@ -116,12 +122,13 @@ export function PlayerControls({ className }: { className?: string }) {
           <span className="hidden xl:inline">Subtitles</span>
           <select
             aria-label="Subtitle track"
-            value={selectedSubtitle ? String(selectedSubtitle.id) : "off"}
+            value={liveOn ? "live" : selectedSubtitle ? String(selectedSubtitle.id) : "off"}
             onChange={(event) => {
               const value = event.target.value;
-              void selectSubtitleTrack(value === "off" ? null : Number(value));
+              if (value === "live") void setLiveSubtitles(true);
+              else void selectSubtitleTrack(value === "off" ? null : Number(value));
             }}
-            disabled={busy || subtitleTracks.length === 0}
+            disabled={busy}
             title={
               selectedSubtitle
                 ? `Subtitle track: ${trackDisplayName(selectedSubtitle)}`
@@ -129,7 +136,8 @@ export function PlayerControls({ className }: { className?: string }) {
             }
             className="h-8 max-w-[150px] rounded-md border border-border bg-panel-2 px-2 text-xs text-text outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 xl:max-w-[240px]"
           >
-            <option value="off">{subtitleTracks.length === 0 ? "No subtitles" : "Off"}</option>
+            <option value="off">Off</option>
+            <option value="live">Live subtitles (AI)</option>
             {subtitleTracks.map((track) => (
               <option key={track.id} value={String(track.id)}>
                 {trackDisplayName(track)}
@@ -148,11 +156,11 @@ export function PlayerControls({ className }: { className?: string }) {
 
         <IconButton
           label={state.subtitleVisible ? "Hide subtitles (C)" : "Show subtitles (C)"}
-          active={state.subtitleVisible && selectedSubtitle != null}
+          active={state.subtitleVisible && hasSubtitle}
           onClick={() => void setSubtitleVisibility(!state.subtitleVisible)}
-          disabled={busy || selectedSubtitle == null}
+          disabled={busy || !hasSubtitle}
         >
-          {state.subtitleVisible && selectedSubtitle != null ? (
+          {state.subtitleVisible && hasSubtitle ? (
             <Captions size={18} />
           ) : (
             <CaptionsOff size={18} />

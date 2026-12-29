@@ -64,16 +64,12 @@ pub struct AppSettings {
     pub cinema_subtitle_max_width: u32,
     /// Cinema video display mode: "fit", "fill", "stretch" or "zoom".
     pub cinema_display_mode: String,
-    /// Zoom magnification in percent when the display mode is "zoom" (100 - 300).
-    pub cinema_zoom_percent: u32,
-    /// Horizontal image pan in percent for Zoom mode (-100 - 100).
-    pub cinema_pan_x_percent: i32,
-    /// Vertical image pan in percent for Zoom mode (-100 - 100).
-    pub cinema_pan_y_percent: i32,
-    /// Manual crop of black borders encoded in the video, top (0 - 30 percent).
-    pub cinema_crop_top_percent: u32,
-    /// Manual crop of black borders encoded in the video, bottom (0 - 30 percent).
-    pub cinema_crop_bottom_percent: u32,
+    /// Detect and crop encoded black borders when a movie opens. Off by default.
+    pub cinema_auto_crop: bool,
+    /// Live subtitles: spoken language (Whisper code) or "auto".
+    pub live_subtitle_language: String,
+    /// Live subtitles: "accurate" or "fast".
+    pub live_subtitle_quality: String,
     /// Last normal window size and maximized state.
     pub window_width: u32,
     pub window_height: u32,
@@ -112,11 +108,9 @@ impl Default for AppSettings {
             cinema_subtitle_vertical_position: 8,
             cinema_subtitle_max_width: 80,
             cinema_display_mode: "fit".to_string(),
-            cinema_zoom_percent: 100,
-            cinema_pan_x_percent: 0,
-            cinema_pan_y_percent: 0,
-            cinema_crop_top_percent: 0,
-            cinema_crop_bottom_percent: 0,
+            cinema_auto_crop: false,
+            live_subtitle_language: "auto".to_string(),
+            live_subtitle_quality: "accurate".to_string(),
             window_width: 1280,
             window_height: 800,
             window_maximized: false,
@@ -246,11 +240,16 @@ impl AppSettings {
             "zoom" => "zoom".to_string(),
             _ => "fit".to_string(),
         };
-        self.cinema_zoom_percent = self.cinema_zoom_percent.clamp(100, 300);
-        self.cinema_pan_x_percent = self.cinema_pan_x_percent.clamp(-100, 100);
-        self.cinema_pan_y_percent = self.cinema_pan_y_percent.clamp(-100, 100);
-        self.cinema_crop_top_percent = self.cinema_crop_top_percent.clamp(0, 30);
-        self.cinema_crop_bottom_percent = self.cinema_crop_bottom_percent.clamp(0, 30);
+
+        // Live subtitles.
+        let language = self.live_subtitle_language.trim().to_ascii_lowercase();
+        let valid = (2..=3).contains(&language.len())
+            && language.chars().all(|c| c.is_ascii_lowercase());
+        self.live_subtitle_language = if valid { language } else { "auto".to_string() };
+        self.live_subtitle_quality = match self.live_subtitle_quality.trim() {
+            "fast" => "fast".to_string(),
+            _ => "accurate".to_string(),
+        };
 
         // Window state.
         self.window_width = self.window_width.clamp(1024, 7680);

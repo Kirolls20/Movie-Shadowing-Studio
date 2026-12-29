@@ -10,12 +10,14 @@
 //! - Video is rendered by MPV into a child window (`--wid`) owned by the app.
 
 use crate::error::{AppError, AppResult};
+use crate::services::display::{display_properties, subtitle_properties, SourceVideo};
+pub use crate::services::display::{CinemaDisplay, CinemaSubtitleStyle};
 use crate::services::media::find_executable_on_path;
 use crate::services::subtitles::{
     parse_audio_tracks, parse_track_list, pick_preferred_subtitle, validate_subtitle_file,
     AudioTrack, SubtitleTrack,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,21 +39,6 @@ const VOLUME_MAX: f64 = 100.0;
 
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Returns a six digit upper-case RGB hex string from `#rgb` or `#rrggbb`.
-fn normalize_mpv_hex(value: &str) -> Option<String> {
-    let raw = value.trim().trim_start_matches('#').to_ascii_uppercase();
-    let hex = if raw.len() == 3 {
-        raw.chars().flat_map(|c| [c, c]).collect::<String>()
-    } else {
-        raw
-    };
-    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        Some(hex)
-    } else {
-        None
-    }
 }
 
 /// Events sent to the rest of the application (and to the frontend).
@@ -114,80 +101,6 @@ impl Default for MpvSnapshot {
             ended: false,
             path: None,
             alive: false,
-        }
-    }
-}
-
-/// Style preferences for cinema subtitles drawn by MPV over the video.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CinemaSubtitleStyle {
-    pub font_family: String,
-    pub font_size: f64,
-    pub text_color: String,
-    pub background_opacity: f64,
-    /// Distance of the subtitle baseline from the bottom of the picture, in percent.
-    pub vertical_position: f64,
-    /// Maximum subtitle width as a percentage of the video width (40 - 100).
-    pub max_width: u32,
-}
-
-/// Video display preferences for Cinema Mode, applied through MPV's own
-/// scaling, pan-scan, zoom and crop properties.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CinemaDisplay {
-    /// "fit" (complete original frame), "fill" (crop to fill), "stretch"
-    /// (non-uniform fill) or "zoom" (magnify with aspect ratio kept).
-    pub mode: String,
-    /// Zoom magnification in percent (100 - 300) for Zoom mode.
-    pub zoom_percent: f64,
-    /// Horizontal pan in percent (-100 - 100) for Zoom mode.
-    pub pan_x_percent: f64,
-    /// Vertical pan in percent (-100 - 100) for Zoom mode.
-    pub pan_y_percent: f64,
-    /// Manual crop of black borders encoded in the video: top percent (0 - 30).
-    pub crop_top_percent: f64,
-    /// Manual crop of black borders encoded in the video: bottom percent (0 - 30).
-    pub crop_bottom_percent: f64,
-}
-
-impl Default for CinemaDisplay {
-    fn default() -> Self {
-        Self {
-            mode: "fit".to_string(),
-            zoom_percent: 100.0,
-            pan_x_percent: 0.0,
-            pan_y_percent: 0.0,
-            crop_top_percent: 0.0,
-            crop_bottom_percent: 0.0,
-        }
-    }
-}
-
-impl CinemaDisplay {
-    /// Clamps values so bad input cannot reach MPV.
-    pub fn normalized(self) -> Self {
-        let mode = match self.mode.trim() {
-            "fill" => "fill",
-            "stretch" => "stretch",
-            "zoom" => "zoom",
-            _ => "fit",
-        };
-        let clean = |value: f64, fallback: f64, min: f64, max: f64| {
-            if value.is_finite() {
-                value.clamp(min, max)
-            } else {
-                fallback
-            }
-        };
-        Self {
-            mode: mode.to_string(),
-            zoom_percent: clean(self.zoom_percent, 100.0, 100.0, 300.0),
-            pan_x_percent: clean(self.pan_x_percent, 0.0, -100.0, 100.0),
-            pan_y_percent: clean(self.pan_y_percent, 0.0, -100.0, 100.0),
-            crop_top_percent: clean(self.crop_top_percent, 0.0, 0.0, 30.0),
-            crop_bottom_percent: clean(self.crop_bottom_percent, 0.0, 0.0, 30.0),
         }
     }
 }
@@ -651,6 +564,10 @@ struct PauseGate {
     target_ms: i64,
     token: u64,
     epoch: u64,
+    /// Set once a position before `target_ms` was seen. The gate is armed just
+    /// before the seek to a sentence, so when the user picks an earlier sentence
+    /// the old position is already past the target and must not fire the gate.
+    seen_before_target: bool,
 }
 
 type EventCallback = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
@@ -661,6 +578,17 @@ type EventCallback = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
 struct PendingSubtitle {
     path: String,
     offset_ms: i64,
+}
+
+/// Display choice, subtitle style and covered area. They are kept so that the
+/// geometry can be applied again when MPV reports a new window or video size.
+#[derive(Default)]
+struct LayoutState {
+    display: Option<CinemaDisplay>,
+    subtitle_style: Option<CinemaSubtitleStyle>,
+    bottom_inset: i32,
+    /// Last window size reported by MPV.
+    area: Option<(i64, i64)>,
 }
 
 struct PlayerCore {
@@ -677,6 +605,12 @@ struct PlayerCore {
     pause_gate: Mutex<Option<PauseGate>>,
     gate_token: AtomicU64,
     gate_epoch: AtomicU64,
+    layout: Mutex<LayoutState>,
+    /// Layout values MPV already has. Holding the lock also keeps two updates
+    /// from mixing their properties.
+    applied_layout: Mutex<HashMap<&'static str, Value>>,
+    /// A worker is about to read `layout`, so another one is not needed.
+    layout_scheduled: AtomicBool,
     shutting_down: AtomicBool,
 }
 
@@ -793,7 +727,7 @@ impl PlayerCore {
         }
     }
 
-    /// Pauses playback when the observed position reaches the armed boundary.
+    /// Pauses playback when the observed position crosses the armed boundary.
     /// The gate fires once. A worker thread sends the pause, because the IPC
     /// reader thread must never wait for a request. A new gate (or a clear)
     /// changes the epoch, so a late worker from an old gate does nothing: an
@@ -801,11 +735,12 @@ impl PlayerCore {
     fn maybe_fire_pause_gate(self: &Arc<Self>, position_ms: i64) {
         let fired = {
             let mut gate = lock(&self.pause_gate);
-            match *gate {
-                Some(current) if position_ms >= current.target_ms => {
-                    *gate = None;
-                    Some(current)
+            match gate.as_mut() {
+                Some(current) if position_ms < current.target_ms => {
+                    current.seen_before_target = true;
+                    None
                 }
+                Some(current) if current.seen_before_target => gate.take(),
                 _ => None,
             }
         };
@@ -867,6 +802,62 @@ impl PlayerCore {
         if audios_changed {
             self.emit(PlayerEvent::AudioTracks { tracks: audios });
         }
+    }
+
+    /// Applies display and subtitle geometry for the current video and window
+    /// size. Only changed values are sent. Never call it on the reader thread.
+    fn apply_layout(&self, ipc: &Ipc) -> Result<(), String> {
+        let mut applied = lock(&self.applied_layout);
+        let read = |name: &str| {
+            ipc.request(json!(["get_property", name]))
+                .ok()
+                .and_then(|response| response.get("data").cloned())
+        };
+        let source = read("video-params")
+            .as_ref()
+            .and_then(SourceVideo::from_params);
+        let area = read("osd-dimensions").and_then(|size| {
+            let width = size.get("w").and_then(Value::as_f64)?;
+            let height = size.get("h").and_then(Value::as_f64)?;
+            (width >= 2.0 && height >= 2.0).then_some((width, height))
+        });
+        let mut properties = Vec::new();
+        {
+            let layout = lock(&self.layout);
+            if let Some(display) = &layout.display {
+                properties.extend(display_properties(display, source, area));
+            }
+            if let Some(style) = &layout.subtitle_style {
+                properties.extend(subtitle_properties(style, area, layout.bottom_inset));
+            }
+        }
+        for (name, value) in properties {
+            if applied.get(name) == Some(&value) {
+                continue;
+            }
+            applied.remove(name);
+            ipc.request(json!(["set_property", name, &value]))?;
+            applied.insert(name, value);
+        }
+        Ok(())
+    }
+
+    /// Applies the layout on a worker thread. Bursts (window resizing) are
+    /// merged: a waiting worker always reads the newest state.
+    fn schedule_layout(self: &Arc<Self>) {
+        if self.layout_scheduled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let core = self.clone();
+        thread::spawn(move || {
+            // Wait for an update in progress before accepting the next request.
+            drop(lock(&core.applied_layout));
+            core.layout_scheduled.store(false, Ordering::SeqCst);
+            let ipc = lock(&core.ipc).clone();
+            if let Some(ipc) = ipc {
+                let _ = core.apply_layout(&ipc);
+            }
+        });
     }
 
     /// Disarms the auto-pause boundary and invalidates any worker in flight.
@@ -964,6 +955,23 @@ impl PlayerCore {
                     core.refresh_tracks();
                 });
             }
+            "osd-dimensions" => {
+                // Display changes also alter the margins in this property; only
+                // a new window size needs new geometry.
+                let size = |key: &str| data.get(key).and_then(Value::as_i64).unwrap_or(0);
+                let area = Some((size("w"), size("h")));
+                let changed = {
+                    let mut layout = lock(&self.layout);
+                    let changed = layout.area != area;
+                    layout.area = area;
+                    changed
+                };
+                if changed {
+                    self.schedule_layout();
+                }
+            }
+            // A crop needs the source size, which is known from here on.
+            "video-params" => self.schedule_layout(),
             "vo-configured" => {
                 if let Some(ready) = data.as_bool() {
                     lock(&self.state).video_ready = ready;
@@ -1008,6 +1016,17 @@ impl PlayerCore {
 // ---------------------------------------------------------------------------
 // Public player API
 // ---------------------------------------------------------------------------
+
+/// The audio that is playing, in terms other programs understand.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioSource {
+    /// Set when the audio is a separate file.
+    pub path: Option<String>,
+    /// FFmpeg stream index inside the file.
+    pub stream_index: Option<i64>,
+    /// Timestamp in the file that MPV shows as position 0.
+    pub start_time: f64,
+}
 
 pub struct MpvPlayer {
     core: Arc<PlayerCore>,
@@ -1101,6 +1120,9 @@ impl MpvPlayer {
             pause_gate: Mutex::new(None),
             gate_token: AtomicU64::new(0),
             gate_epoch: AtomicU64::new(0),
+            layout: Mutex::new(LayoutState::default()),
+            applied_layout: Mutex::new(HashMap::new()),
+            layout_scheduled: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         });
 
@@ -1150,6 +1172,8 @@ impl MpvPlayer {
                 (10, "track-list"),
                 (11, "sid"),
                 (12, "aid"),
+                (13, "osd-dimensions"),
+                (14, "video-params"),
             ] {
                 ipc.request(json!(["observe_property", id, name]))?;
             }
@@ -1253,8 +1277,8 @@ impl MpvPlayer {
     }
 
     /// Arms the automatic pause boundary in media milliseconds (the end of a
-    /// subtitle sentence). Playback pauses when the MPV position first reaches
-    /// the boundary. Returns the gate token reported in `PauseAtReached`;
+    /// subtitle sentence). Playback pauses when the MPV position crosses the
+    /// boundary from before it. Returns the gate token reported in `PauseAtReached`;
     /// `None` clears the gate and returns 0.
     pub fn set_pause_at(&self, target_ms: Option<i64>) -> u64 {
         let mut gate = lock(&self.core.pause_gate);
@@ -1266,6 +1290,7 @@ impl MpvPlayer {
                     target_ms,
                     token,
                     epoch,
+                    seen_before_target: false,
                 });
                 token
             }
@@ -1289,178 +1314,42 @@ impl MpvPlayer {
         Ok(())
     }
 
-    /// Applies the cinema subtitle appearance to MPV so subtitles are drawn
-    /// over the picture with the chosen font, color, box, position and width.
-    pub fn apply_cinema_subtitle_style(
-        &self,
-        style: &CinemaSubtitleStyle,
-        margin_x: i64,
-    ) -> AppResult<()> {
-        let font_family: String = style
-            .font_family
-            .trim()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | ',' | '\''))
-            .take(80)
-            .collect();
-        let font_family = if font_family.trim().is_empty() {
-            "Segoe UI".to_string()
-        } else {
-            font_family.trim().to_string()
-        };
-        let font_size = if style.font_size.is_finite() {
-            style.font_size.clamp(20.0, 100.0)
-        } else {
-            42.0
-        };
-        let rgb = normalize_mpv_hex(&style.text_color).unwrap_or_else(|| "F4F1EA".to_string());
-        let text_color = format!("#FF{rgb}");
-        let opacity = if style.background_opacity.is_finite() {
-            style.background_opacity.clamp(0.0, 1.0)
-        } else {
-            0.45
-        };
-        let alpha = (opacity * 255.0).round() as u8;
-        // MPV color syntax is #AARRGGBB.
-        let box_color = format!("#{alpha:02X}000000");
-        let vertical = if style.vertical_position.is_finite() {
-            style.vertical_position.clamp(0.0, 80.0)
-        } else {
-            8.0
-        };
-        let sub_pos = (100.0 - vertical).clamp(0.0, 150.0);
-        let border_style = if opacity > 0.05 {
-            "background-box"
-        } else {
-            "outline-and-shadow"
-        };
-        let margin = margin_x.clamp(0, 2000);
-        let properties: Vec<(&str, Value)> = vec![
-            ("sub-font", json!(font_family)),
-            ("sub-font-size", json!(font_size)),
-            ("sub-color", json!(text_color)),
-            ("sub-border-style", json!(border_style)),
-            ("sub-back-color", json!(box_color)),
-            ("sub-outline-size", json!(2.0)),
-            ("sub-outline-color", json!("#CC000000")),
-            ("sub-shadow-offset", json!(1.5)),
-            ("sub-pos", json!(sub_pos)),
-            ("sub-margin-x", json!(margin)),
-            ("sub-use-margins", json!(true)),
-            ("sub-ass-override", json!("force")),
-            ("sub-ass-force-margins", json!(true)),
-        ];
-        for (name, value) in properties {
-            self.command(json!(["set_property", name, value]))?;
-        }
-        Ok(())
+    /// Applies the cinema subtitle appearance. Subtitles are drawn by MPV over
+    /// the picture and keep their place when the video area changes.
+    pub fn apply_cinema_subtitle_style(&self, style: &CinemaSubtitleStyle) -> AppResult<()> {
+        lock(&self.core.layout).subtitle_style = Some(style.clone());
+        self.apply_layout()
     }
 
-    /// Applies a Cinema display mode (Fit, Fill Screen, Stretch, Zoom) and a
-    /// manual crop of encoded black borders using MPV properties. Playback is
-    /// never paused or seeked; only the video output geometry changes.
+    /// Applies a Cinema display mode (Fit, Fill Screen, Stretch, Zoom) and the
+    /// crop of encoded black borders. Playback is never paused or seeked; only
+    /// the video output geometry changes.
     pub fn apply_cinema_display(&self, display: &CinemaDisplay) -> AppResult<()> {
-        let options = display.clone().normalized();
-        // `video-params` reports the original source size and aspect even while
-        // a crop is active, so it is safe to query before every update. It is
-        // unavailable before a file is loaded; crop and pan are then skipped
-        // and applied again once the file is ready.
-        let source = self.get_property("video-params").ok();
+        lock(&self.core.layout).display = Some(display.clone());
+        self.apply_layout()
+    }
 
-        // One crop calculation feeds both the manual crop of encoded black
-        // borders and the visible aspect used to limit zoom panning. It uses
-        // the original source size, so repeated slider changes stay stable.
-        let crop = source.as_ref().and_then(|params| {
-            let width = params.get("w").and_then(Value::as_i64).filter(|v| *v > 0)?;
-            let height = params.get("h").and_then(Value::as_i64).filter(|v| *v > 0)?;
-            let top = (height as f64 * options.crop_top_percent / 100.0).round() as i64;
-            let bottom = (height as f64 * options.crop_bottom_percent / 100.0).round() as i64;
-            let visible_height = height - top - bottom;
-            (top >= 0 && top + bottom < height && visible_height >= 16).then(|| {
-                (width, top, visible_height, width as f64 / visible_height as f64)
-            })
-        });
-        let cropping = options.crop_top_percent > 0.01 || options.crop_bottom_percent > 0.01;
-        if let (true, Some((width, top, visible_height, _))) = (cropping, crop) {
-            let rect = format!("{width}x{visible_height}+0+{top}");
-            self.command(json!(["set_property", "video-crop", rect]))?;
-        } else if !cropping {
-            self.command(json!(["set_property", "video-crop", ""]))?;
+    /// Height in pixels covered by floating controls at the bottom of the
+    /// video. Subtitles move above it. Returns at once (safe on the GUI thread).
+    pub fn set_bottom_inset(&self, pixels: i32) {
+        {
+            let mut layout = lock(&self.core.layout);
+            if layout.bottom_inset == pixels {
+                return;
+            }
+            layout.bottom_inset = pixels;
         }
+        self.core.schedule_layout();
+    }
 
-        // Fit and Fill keep the original aspect ratio (Fill crops the edges
-        // by pan-scanning to 1.0). Stretch disables keepaspect. Zoom uses a
-        // base-2 exponent and pan offsets; all are relative to the window, so
-        // resizing and toggling fullscreen re-scale without another command.
-        let keep_aspect = options.mode != "stretch";
-        let zoom_factor = options.zoom_percent / 100.0;
-        let mut pan_x = options.pan_x_percent / 100.0;
-        let mut pan_y = options.pan_y_percent / 100.0;
-        let (panscan, video_zoom) = match options.mode.as_str() {
-            "fill" => {
-                pan_x = 0.0;
-                pan_y = 0.0;
-                (1.0, 0.0)
+    fn apply_layout(&self) -> AppResult<()> {
+        self.core.apply_layout(&self.ipc).map_err(|message| {
+            if self.ipc.is_closed() {
+                AppError::player_not_ready(format!("The video player is not running: {message}"))
+            } else {
+                AppError::mpv_command_failed(message)
             }
-            "zoom" => {
-                pan_x = pan_x.clamp(-1.0, 1.0);
-                pan_y = pan_y.clamp(-1.0, 1.0);
-                (0.0, zoom_factor.log2())
-            }
-            _ => {
-                pan_x = 0.0;
-                pan_y = 0.0;
-                (0.0, 0.0)
-            }
-        };
-
-        // MPV pan offsets are a fraction of the scaled video. Convert the
-        // user-facing -100..100% slider into that fraction, but cap it at the
-        // real overflow around the window so the image can be repositioned
-        // within its zoomed area without being pushed off-screen. When the
-        // window size is unavailable (for example a headless test) the
-        // requested fraction is used as-is.
-        if options.mode == "zoom" && (pan_x != 0.0 || pan_y != 0.0) {
-            if let Some((_, _, _, aspect)) = crop {
-                let osd_w = self
-                    .get_property("osd-width")
-                    .ok()
-                    .and_then(|value| value.as_f64())
-                    .unwrap_or(0.0);
-                let osd_h = self
-                    .get_property("osd-height")
-                    .ok()
-                    .and_then(|value| value.as_f64())
-                    .unwrap_or(0.0);
-                if osd_w >= 2.0 && osd_h >= 2.0 {
-                    let (base_w, base_h) = if osd_w / osd_h >= aspect {
-                        (osd_h * aspect, osd_h)
-                    } else {
-                        (osd_w, osd_w / aspect)
-                    };
-                    let scaled_w = base_w * zoom_factor;
-                    let scaled_h = base_h * zoom_factor;
-                    let max_x = ((scaled_w - osd_w) / 2.0).max(0.0) / scaled_w;
-                    let max_y = ((scaled_h - osd_h) / 2.0).max(0.0) / scaled_h;
-                    pan_x *= max_x;
-                    pan_y *= max_y;
-                }
-            }
-        }
-
-        let properties: Vec<(&str, Value)> = vec![
-            ("keepaspect", json!(keep_aspect)),
-            ("panscan", json!(panscan)),
-            ("video-zoom", json!(video_zoom)),
-            ("video-pan-x", json!(pan_x)),
-            ("video-pan-y", json!(pan_y)),
-            ("video-align-x", json!(0.0)),
-            ("video-align-y", json!(0.0)),
-        ];
-        for (name, value) in properties {
-            self.command(json!(["set_property", name, value]))?;
-        }
-        Ok(())
+        })
     }
 
     /// Selects an audio track by MPV track id. Playback continues without a
@@ -1603,6 +1492,67 @@ impl MpvPlayer {
         }
         self.command(json!(["sub-add", text, "select"]))?;
         self.command(json!(["set_property", "sub-visibility", true]))?;
+        Ok(())
+    }
+
+    fn track_list(&self) -> AppResult<Vec<Value>> {
+        let tracks = self.get_property("track-list")?;
+        Ok(tracks.as_array().cloned().unwrap_or_default())
+    }
+
+    /// The selected audio track, for live subtitles.
+    pub fn selected_audio_source(&self) -> AppResult<AudioSource> {
+        let track = self
+            .track_list()?
+            .into_iter()
+            .find(|track| track["type"] == "audio" && track["selected"] == true)
+            .ok_or_else(|| {
+                AppError::new("NO_AUDIO", "This movie has no audio track to transcribe.")
+            })?;
+        let start_time = self
+            .get_property("demuxer-start-time")
+            .ok()
+            .and_then(|value| value.as_f64())
+            .unwrap_or(0.0);
+        Ok(AudioSource {
+            path: track["external-filename"].as_str().map(str::to_string),
+            stream_index: track["ff-index"].as_i64(),
+            start_time,
+        })
+    }
+
+    /// Selected subtitle track (if any) and the current subtitle delay.
+    pub fn subtitle_selection(&self) -> AppResult<(Option<i64>, f64)> {
+        let track = self.get_property("sid")?.as_i64();
+        let delay = self.get_property("sub-delay")?.as_f64().unwrap_or(0.0);
+        Ok((track, delay))
+    }
+
+    fn live_track(&self, file_name: &str) -> AppResult<Option<i64>> {
+        Ok(self
+            .track_list()?
+            .iter()
+            .find(|track| {
+                let path = track["external-filename"].as_str().unwrap_or("");
+                Path::new(path).file_name().is_some_and(|name| name == file_name)
+            })
+            .and_then(|track| track["id"].as_i64()))
+    }
+
+    /// Shows the live subtitle file, or reads it again when it has grown.
+    pub fn show_live_subtitles(&self, path: &Path) -> AppResult<()> {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        match self.live_track(name)? {
+            Some(track) => self.command(json!(["sub-reload", track]))?,
+            None => self.command(json!(["sub-add", path.to_string_lossy(), "select"]))?,
+        };
+        Ok(())
+    }
+
+    pub fn remove_live_subtitles(&self, file_name: &str) -> AppResult<()> {
+        if let Some(track) = self.live_track(file_name)? {
+            self.command(json!(["sub-remove", track]))?;
+        }
         Ok(())
     }
 

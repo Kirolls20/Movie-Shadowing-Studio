@@ -187,7 +187,7 @@ fn locate_python() -> AppResult<PathBuf> {
 }
 
 /// Finds the folder that contains `app/main.py`.
-fn locate_backend_dir() -> AppResult<PathBuf> {
+pub fn locate_backend_dir() -> AppResult<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(configured) = std::env::var_os("MSS_BACKEND_DIR") {
         candidates.push(PathBuf::from(configured));

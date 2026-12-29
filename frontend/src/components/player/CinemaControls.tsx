@@ -17,8 +17,10 @@ import {
 import type { ReactNode } from "react";
 import { usePlayer } from "../../hooks/usePlayer";
 import { useSettings } from "../../hooks/useSettings";
+import type { useVideoDisplay } from "../../hooks/useVideoDisplay";
 import type { SubtitleFileSummary } from "../../types";
 import { cn } from "../../utils/cn";
+import { isLiveOn } from "../../utils/liveSubtitles";
 import { formatSpeed, formatTime, nearestSpeed } from "../../utils/format";
 import {
   CinemaSettingsPanel,
@@ -67,6 +69,7 @@ function CtrlButton({
 
 interface CinemaControlsProps {
   visible: boolean;
+  videoDisplay: ReturnType<typeof useVideoDisplay>;
   onActivity: () => void;
   feedback: ReactNode;
   settingsOpen: boolean;
@@ -90,6 +93,7 @@ interface CinemaControlsProps {
 
 export function CinemaControls({
   visible,
+  videoDisplay,
   onActivity,
   feedback,
   settingsOpen,
@@ -120,14 +124,15 @@ export function CinemaControls({
   const seekStepSeconds = settings?.seekStepSeconds ?? 5;
   const seekStepMs = seekStepSeconds * 1000;
   const activeSubtitle = state.subtitleTracks.find((track) => track.selected) ?? null;
-  const subtitlesActive = activeSubtitle != null && state.subtitleVisible;
+  const subtitlesActive = (activeSubtitle != null || isLiveOn(state.live)) && state.subtitleVisible;
   const volume = state.volume;
+  const displayModeLabel = DISPLAY_MODE_LABELS[settings?.cinemaDisplayMode ?? "fit"];
   const VolumeIcon = volume <= 0 ? VolumeX : volume < 50 ? Volume1 : Volume2;
 
   return (
     <div
       className={cn(
-        "absolute inset-x-0 bottom-0 z-30 transition-opacity duration-300 ease-out",
+        "absolute inset-x-0 bottom-0 z-30 transition-opacity duration-200 ease-out",
         visible || settingsOpen ? "opacity-100" : "pointer-events-none opacity-0",
       )}
       onMouseMove={onActivity}
@@ -135,8 +140,9 @@ export function CinemaControls({
     >
       <div className="mx-auto w-full max-w-[1680px] px-2.5 pb-2.5 sm:px-4">
         {settingsOpen && (
-          <div className="mb-2 h-[286px]">
+          <div className="mb-2 ml-auto h-[300px] w-full max-w-[860px]">
             <CinemaSettingsPanel
+              videoDisplay={videoDisplay}
               tab={settingsTab}
               onTabChange={onOpenSettingsTab}
               onClose={onCloseSettings}
@@ -151,7 +157,10 @@ export function CinemaControls({
           </div>
         )}
 
-        <div className="relative rounded-2xl border border-white/[0.07] bg-gradient-to-t from-black/90 via-black/75 to-black/60 px-3.5 pb-2 pt-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.55)] backdrop-blur-md">
+        <div
+          data-video-cutout="bottom"
+          className="relative rounded-2xl border border-white/[0.07] bg-[#0b0c0f] px-3.5 pb-2 pt-3.5"
+        >
           {feedback && (
             <div className="pointer-events-none absolute bottom-[15px] left-1/2 z-10 -translate-x-1/2">
               {feedback}
@@ -258,15 +267,23 @@ export function CinemaControls({
               {subtitlesActive ? <Captions size={18} /> : <CaptionsOff size={18} />}
             </CtrlButton>
 
-            <CtrlButton
-              label="Display mode"
-              hint={DISPLAY_MODE_LABELS[settings?.cinemaDisplayMode ?? "fit"]}
+            <button
+              type="button"
               onClick={onOpenDisplay}
-              active={settingsOpen && settingsTab === "display"}
               disabled={state.status === "idle" || state.status === "error"}
+              aria-label={`Display mode: ${displayModeLabel}`}
+              aria-pressed={settingsOpen && settingsTab === "display"}
+              title={`Display mode (${displayModeLabel})`}
+              className={cn(
+                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-35",
+                settingsOpen && settingsTab === "display"
+                  ? "bg-white/15 text-white"
+                  : "text-white/75 hover:bg-white/10 hover:text-white",
+              )}
             >
               <Monitor size={17} />
-            </CtrlButton>
+              <span className="hidden text-[11px] md:inline">{displayModeLabel}</span>
+            </button>
 
             <CtrlButton
               label="Audio and subtitle settings"

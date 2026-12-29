@@ -12,9 +12,8 @@ discreet dock that fades out during playback and returns when the mouse moves. I
 fullscreen, drag/click seeking with timestamp preview, volume and mute memory, subtitle and audio
 track selection without restarting playback, persisted subtitle appearance settings, the
 Find Subtitles panel, and MPV-native video display modes (**Original / Fit**, **Fill Screen**,
-**Stretch**, **Zoom**, plus a manual crop for black borders encoded in the file). When controls fade
-out, the reserved header and dock space collapses so the MPV picture can use the whole window or
-display. **Learning Mode** (previous / current / next sentences, repetition and
+**Stretch**, **Zoom**, plus manual or optional automatic removal of black borders encoded in the
+file). The MPV picture always uses the whole window or display; the controls float over it. **Learning Mode** (previous / current / next sentences, repetition and
 shadowing) is kept separate and unchanged in purpose.
 
 ---
@@ -159,6 +158,25 @@ downloads load in MPV but are not parsed into study sentences; SRT is the study 
 requires your own API key; if the key or account is missing the integration stops at the
 authentication boundary with a clear setup message.
 
+### Cinema Mode rendering: how the picture reaches the screen
+
+- The native MPV surface always covers the whole Cinema area. The top bar, control dock and settings
+  panel float over the picture: they carry `data-video-cutout`, `useVideoBounds` reports their
+  rectangles, and `embed.rs` cuts matching rounded holes in the surface window (`SetWindowRgn`).
+  Showing controls therefore never resizes or rescales the video.
+- `services/display.rs` holds the geometry rules, `mpv.rs` applies them and re-applies them when MPV
+  reports a new window or video size, and `videoDisplayController.ts` holds the user's choices.
+- Subtitles are drawn by MPV and move above the floating controls while these are visible.
+- The display mode and the automatic border option are general settings. Zoom, position and crop are
+  saved per movie (table `movie_display`), so they never carry over to another movie.
+- **Detect black bars** samples ten points of the movie with FFmpeg `cropdetect` in separate
+  low-priority MPV processes, then stops. It crops only when several scenes agree and the borders are
+  symmetric; movies that change format or are too dark give no crop. **Remove them automatically when
+  a movie opens** is off by default and never overrides a crop set by hand.
+
+The next section is the original Milestone 5 record. Where it describes a reserved dock, collapsing
+chrome or a picture that changes size with the controls, the section above replaces it.
+
 ### Milestone 5 Cinema Mode: manual verification (debug build, real Inception MKV)
 
 Observed on the running debug build (2 h 28 min 720p MKV, embedded English track and imported
@@ -258,30 +276,20 @@ Zoom, manual crop and subtitle visibility; Fill and Zoom on the encoded-bar movi
 4:3 Zoom frame are covered by the real-MPV test and MPV property logs rather than a screenshot).
 
 Known Cinema Mode design limitations:
-- MPV renders into a native child window above the WebView, so HTML controls cannot be drawn on
-  top of the moving picture. For that reason the controls live in a compact dock below the
-  picture, and subtitles are drawn by MPV itself (not by HTML). While the controls are visible
-  the dock reserves 80 px (376 px with the settings menu open); when controls fade out the dock
-  and windowed top bar collapse and the MPV surface expands to the full window/display. Showing
-  the controls again resizes the MPV surface back up by 80–128 px, which is the trade-off for not
-  covering the picture with HTML.
+- MPV renders into a native child window above the WebView. Controls are visible only through holes
+  in that window, so they are opaque and cannot be translucent over the moving picture.
 - A double-click on the video is detected by the Rust cursor watcher (Windows pointer polling),
   because clicks on the MPV window never reach React. The watcher runs only while Cinema Mode is
   open and polls every 70 ms.
 - If a real-time subtitle search takes long, it depends on the provider/network; the dialog shows
   a spinner and never blocks playback.
 - Window position is not stored; size and maximized flag are restored on startup.
-- Black borders encoded in a movie are not detected automatically. Use the manual **Crop encoded
-  black bars** sliders in the Display tab; they act on the playback view through MPV `video-crop`
-  and never change the movie file. Auto-detection was left out because a wrong automatic crop can
-  remove real picture content.
+- Border detection can miss bars in very dark movies or bars that contain subtitles or logos. Use the
+  four crop sliders in that case.
 - Zoom pan sliders are limited to the actual overflow of the zoomed picture over the current MPV
   area; if the picture does not overflow on an axis, that pan slider has no visible effect until
   the zoom level is increased. This prevents pushing the picture off-screen. The limit is
-  recalculated after window resize, fullscreen toggle, chrome collapse and settings menu changes
-  settle.
-- The top bar and dock collapse together with the control fade while playing or paused; loading,
-  ended, error, an open settings menu or Find Subtitles keep the chrome visible.
+  recalculated when the window size changes.
 
 ### Milestone 5 Cinema Mode: manual testing steps
 
@@ -479,6 +487,32 @@ utils/               formatting, library rules, subtitle labels (with Vitest tes
   `Arabic (forced) · Embedded`; external tracks show the language and file name
   (`English · Sample Movie.en.srt`), or just the file name when MPV reports no language.
 
+### Live subtitles (AI)
+
+Text made from the movie's own sound while it plays, for movies without a subtitle file. Choose
+**Live (AI)** in Cinema settings → Subtitles, or **Live subtitles (AI)** in the subtitle list of
+Learning Mode. Everything runs on this PC; no audio leaves it.
+
+- **Ahead of playback, not behind it.** The app does not record the speakers. It reads the audio
+  track of the file from the playback position and works up to about 40 seconds ahead, so a line is
+  ready before it is spoken. Times come from the file, so pause, seek and speed cannot shift them.
+- **Parts:** `backend/app/live/` has `audio.py` (decoding), `segmenter.py` (speech, cuts in pauses),
+  `transcriber.py` (Faster-Whisper), `cues.py` (one or two balanced lines), `timeline.py` and
+  `engine.py` (what to do next), `worker.py` (own low-priority process, JSON lines on stdin/stdout).
+  `src-tauri/src/services/live_subtitles.rs` runs the process and gives finished lines to MPV as a
+  normal subtitle track. They therefore use the Cinema appearance settings in both modes.
+- **Only finished text is shown.** Unfinished sentences wait for the next piece, so shown text never
+  changes afterwards.
+- **After a seek** old work is dropped and work starts at the new position; finished parts are kept.
+  When the PC is too slow, it skips ahead instead of falling behind, and the player says so.
+- **Language** is detected, or can be chosen. It is the language *spoken* in the movie; live
+  subtitles do not translate.
+- **Quality:** *Accurate* (Whisper Small) or *Fast* (Whisper Base). Only one model is loaded; Fast is
+  used automatically when memory is low. The model is unloaded a minute after switching off.
+- **Switching** between Off, a track or file, and Live does not interrupt playback. The selected
+  file, its offset and its study sentences are kept while live subtitles are on.
+- An NVIDIA card is used when present; other cards are not supported by the speech library.
+
 ### Alternatives considered
 
 | Approach | Windows | Tauri | Verdict |
@@ -523,6 +557,7 @@ The script downloads the official 7-Zip standalone extractor and the shinchiro M
   and `file_size`, adds a unique index on `(movie_id, provider, external_id)` to avoid duplicate
   downloads, and creates `subtitle_downloads` (download history, success/failure) and
   `subtitle_preferences` (remembered search language and hearing-impaired preference).
+- `0004_movie_display.sql` creates `movie_display` (zoom, position and crop per movie).
 - Video files and large subtitle contents are never stored in SQLite. Subtitle files stay on disk:
   app-managed downloads in `<app data>/subtitles/movie-<id>/`, imported user files in place.
   Removing a movie deletes only its records, progress, history and the app-generated thumbnail;
@@ -561,6 +596,9 @@ hearing-impaired preference are stored in SQLite (`subtitle_preferences`).
 ```bash
 # 1. MPV (once)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-mpv.ps1
+
+# Optional: live subtitles (once; needs Python 3, downloads about 710 MB)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-live-subtitles.ps1
 
 # 2. JavaScript dependencies
 npm install
@@ -629,6 +667,9 @@ tools), with `CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0` to keep memory in check:
 
 ## Known issues and limitations
 
+- **Live subtitles:** mistakes are normal, mostly in quiet, overlapping or shouted lines. Text needs
+  a few seconds to appear after switching on or jumping to a new place. Speakers are not named, and
+  live lines are not added to the sentence list. The installer does not include the Python parts.
 - **No click-on-video playback toggle:** the MPV surface is a native window placed over the video
   rectangle, so clicks there go to MPV, not to the WebView. Play/Pause is available from the button,
   the Space key and `←`/`→` seek. Double-click-to-fullscreen is not available; use the fullscreen
