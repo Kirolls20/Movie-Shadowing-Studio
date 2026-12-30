@@ -1,1 +1,1 @@
-"""Movie Shadowing Studio subtitle backend (FastAPI)."""
+"""Mimicut subtitle backend (FastAPI)."""

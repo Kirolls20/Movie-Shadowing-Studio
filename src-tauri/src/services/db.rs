@@ -46,6 +46,14 @@ pub const MIGRATIONS: &[Migration] = &[
             "/../database/migrations/0004_movie_display.sql"
         )),
     },
+    Migration {
+        version: 5,
+        name: "vocabulary",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../database/migrations/0005_vocabulary.sql"
+        )),
+    },
 ];
 
 /// The subtitle file selected for a movie (managed download or imported file).
@@ -181,7 +189,7 @@ impl Database {
         Ok(())
     }
 
-    fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
+    pub(crate) fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| AppError::database("The database lock was poisoned."))

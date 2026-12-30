@@ -3,6 +3,7 @@ pub mod movies;
 pub mod player;
 pub mod settings;
 pub mod subtitles;
+pub mod vocabulary;
 
 use crate::error::{AppError, AppResult};
 use std::sync::mpsc;

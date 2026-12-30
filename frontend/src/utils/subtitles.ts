@@ -110,6 +110,13 @@ export function plainSubtitleText(text: string): string {
     .trim();
 }
 
+/** False for sound descriptions such as "[DOOR CREAKS]", "♪ ♪" or a name alone ("COBB:"). */
+export function hasSpokenText(text: string): boolean {
+  const spoken = plainSubtitleText(text).replace(/\[[^\]]*\]|\([^)]*\)|♪[^♪]*♪/g, "")
+    .replace(/^[\p{Lu}\d .'-]+:\s*$/gmu, "");
+  return /[\p{L}\p{N}]/u.test(spoken);
+}
+
 /** Start time shown in the subtitle panel: m:ss.d (tenths of a second). */
 export function formatSegmentTime(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) {

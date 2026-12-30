@@ -82,7 +82,7 @@ def _preferences(db_path: str) -> SubtitlePreferencesDto:
 
 
 def create_app() -> FastAPI:
-    application = FastAPI(title="Movie Shadowing Studio subtitles", version=APP_VERSION)
+    application = FastAPI(title="Mimicut subtitles", version=APP_VERSION)
 
     # The app UI runs on tauri://localhost (or the Vite dev server) and talks
     # to this loopback-only service, so any local origin is allowed.

@@ -23,8 +23,8 @@ export function Sidebar() {
           <Clapperboard size={17} />
         </div>
         <div className="leading-tight">
-          <div className="text-[13px] font-semibold tracking-tight text-text">Movie Shadowing</div>
-          <div className="text-[11px] text-faint">Studio</div>
+          <div className="text-[13px] font-semibold tracking-tight text-text">Mimicut</div>
+          <div className="text-[11px] text-faint">Mimic every line</div>
         </div>
       </div>
 

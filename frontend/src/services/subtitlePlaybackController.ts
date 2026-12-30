@@ -27,12 +27,46 @@ export interface SentencePlayerPort {
   setPauseAt(targetMs: number | null): Promise<number>;
 }
 
-export const MIN_REPEAT_COUNT = 2;
+/** One is useful in Shadow mode: listen once, speak once. */
+export const MIN_REPEAT_COUNT = 1;
 export const MAX_REPEAT_COUNT = 10;
 export const DEFAULT_REPEAT_COUNT = 3;
 
 /** A larger jump between two position reports counts as a seek. */
 const SEEK_JUMP_MS = 2000;
+
+export interface ShadowOptions {
+  /** Length of "your turn" as a percentage of the sentence length. */
+  pausePercent: number;
+  /** Go to the next sentence after the last repetition. */
+  autoNext: boolean;
+}
+
+export const DEFAULT_SHADOW_OPTIONS: ShadowOptions = { pausePercent: 150, autoNext: true };
+
+/** Even a one-word sentence leaves time to react and speak. */
+const MIN_TURN_MS = 1800;
+
+/**
+ * Subtitles often cut the first or last sound of a sentence, so playback starts
+ * a little earlier and ends a little later, but never inside a neighbour.
+ */
+export interface SentencePadding {
+  leadMs: number;
+  tailMs: number;
+}
+
+/** Index of the last sentence that has started at `positionMs`, or -1. */
+export function lastStartedIndex(segments: SubtitleSegment[], positionMs: number): number {
+  let low = 0;
+  let high = segments.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (segments[middle].startMs <= positionMs) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
+}
 
 export const INITIAL_SUBTITLE_PLAYBACK_STATE: SubtitlePlaybackState = {
   selectedSegmentId: null,
@@ -45,6 +79,8 @@ export const INITIAL_SUBTITLE_PLAYBACK_STATE: SubtitlePlaybackState = {
   playbackSessionId: 0,
   isSessionActive: false,
   isPlayerPaused: false,
+  focusSegmentId: null,
+  turnMs: null,
 };
 
 type Listener = (state: SubtitlePlaybackState) => void;
@@ -65,7 +101,44 @@ export class SubtitlePlaybackController {
   /** Serializes native calls so rapid clicking cannot interleave seeks/plays. */
   private chain: Promise<void> = Promise.resolve();
 
-  constructor(private readonly port: SentencePlayerPort) {}
+  private shadow: ShadowOptions = DEFAULT_SHADOW_OPTIONS;
+  private turnTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Called at the end of a sentence started with `playOnce`. */
+  private onceDone: (() => void) | null = null;
+
+  constructor(
+    private readonly port: SentencePlayerPort,
+    private readonly padding: SentencePadding = { leadMs: 0, tailMs: 0 },
+  ) {}
+
+  /** Everything that belongs to the previous session becomes stale. */
+  private newSession(): void {
+    this.session += 1;
+    this.onceDone = null;
+    this.endTurn();
+  }
+
+  private endTurn(): void {
+    if (this.turnTimer != null) clearTimeout(this.turnTimer);
+    this.turnTimer = null;
+    if (this.state.turnMs != null) this.update({ turnMs: null });
+  }
+
+  setShadowOptions(options: ShadowOptions): void {
+    this.shadow = options;
+  }
+
+  private playStart(segment: SubtitleSegment): number {
+    const before = this.segments[this.indexOf(segment.id) - 1];
+    const start = Math.max(0, segment.startMs - this.padding.leadMs);
+    return before ? Math.min(segment.startMs, Math.max(start, before.endMs)) : start;
+  }
+
+  private playEnd(segment: SubtitleSegment): number {
+    const after = this.segments[this.indexOf(segment.id) + 1];
+    const end = segment.endMs + this.padding.tailMs;
+    return after ? Math.max(segment.endMs, Math.min(end, after.startMs)) : end;
+  }
 
   // -------------------------------------------------------------------------
   // State access
@@ -103,7 +176,16 @@ export class SubtitlePlaybackController {
   }
 
   private selectedSegment(): SubtitleSegment | null {
-    return this.segmentById(this.state.selectedSegmentId) ?? this.segmentById(this.state.activeSegmentId);
+    return (
+      this.segmentById(this.state.selectedSegmentId) ??
+      this.segmentById(this.state.activeSegmentId) ??
+      this.segmentById(this.state.focusSegmentId)
+    );
+  }
+
+  /** True while practising a sentence; false while just watching. */
+  private practising(): boolean {
+    return this.state.isSessionActive || this.state.isPausedAtSegmentEnd;
   }
 
   // -------------------------------------------------------------------------
@@ -144,9 +226,10 @@ export class SubtitlePlaybackController {
       this.gateToken = token;
       this.armedTargetMs = boundaryMs;
       // Expect this jump, so it is not mistaken for a manual seek.
-      this.pendingSeekMs = segment.startMs;
+      const startMs = this.playStart(segment);
+      this.pendingSeekMs = startMs;
       const sought = await this.safe(async () => {
-        await this.port.seek(segment.startMs);
+        await this.port.seek(startMs);
         return true;
       }, false);
       if (!sought) this.pendingSeekMs = null;
@@ -160,19 +243,20 @@ export class SubtitlePlaybackController {
   // -------------------------------------------------------------------------
 
   /** Plays a sentence from its start. A new session begins (old events are stale). */
-  selectSegment(segmentId: string): Promise<void> {
+  selectSegment(segmentId: string, once = false): Promise<void> {
     const segment = this.segmentById(segmentId);
     if (!segment) {
       return Promise.resolve();
     }
-    this.session += 1;
+    this.newSession();
     const generation = this.session;
-    const mode = this.state.playbackMode;
-    const boundary = mode === "continuous" ? this.lastSegmentEnd() : segment.endMs;
+    const mode = once ? "single" : this.state.playbackMode;
+    const boundary = mode === "continuous" ? this.lastSegmentEnd() : this.playEnd(segment);
     this.armedTargetMs = boundary;
     this.update({
       selectedSegmentId: segment.id,
       activeSegmentId: segment.id,
+      focusSegmentId: segment.id,
       completedRepetitions: 0,
       isRepeating: mode !== "single",
       isPausedAtSegmentEnd: false,
@@ -184,7 +268,7 @@ export class SubtitlePlaybackController {
 
   private lastSegmentEnd(): number {
     if (this.segments.length === 0) return 0;
-    return this.segments[this.segments.length - 1].endMs;
+    return this.playEnd(this.segments[this.segments.length - 1]);
   }
 
   /** Replays the selected sentence from its start (new session, counters reset). */
@@ -205,7 +289,7 @@ export class SubtitlePlaybackController {
     if (!segment) {
       return Promise.resolve();
     }
-    if (this.state.isSessionActive && !this.state.isPausedAtSegmentEnd) {
+    if (this.state.isSessionActive && this.state.turnMs == null) {
       // Paused halfway through (or already playing): just resume.
       return this.enqueue(async () => {
         await this.safe(() => this.port.play(), undefined);
@@ -221,33 +305,55 @@ export class SubtitlePlaybackController {
     });
   }
 
-  /** Space key and Play button: pause a playing sentence, otherwise resume or play it. */
+  /**
+   * Space key and Play button. While practising it pauses or plays the sentence;
+   * while just watching it pauses or resumes the movie where it is.
+   */
   togglePlayPause(): Promise<void> {
-    const segment = this.selectedSegment();
-    if (!segment) {
+    if (!this.practising()) {
+      const paused = this.state.isPlayerPaused;
+      return this.enqueue(async () => {
+        await this.safe(() => (paused ? this.port.play() : this.port.pause()), undefined);
+      });
+    }
+    if (this.state.turnMs != null) {
+      // Pause during "your turn": Play starts the sentence again.
+      this.stopAtEnd();
       return Promise.resolve();
     }
-    if (
-      this.state.isSessionActive &&
-      !this.state.isPausedAtSegmentEnd &&
-      !this.state.isPlayerPaused
-    ) {
+    if (this.state.isSessionActive && !this.state.isPlayerPaused) {
       return this.pausePlayback();
     }
     return this.playSelected();
   }
 
+  /** Plays the current sentence one time in any mode, then calls `done`. */
+  playOnce(done: () => void): Promise<void> {
+    const segment = this.selectedSegment();
+    if (!segment) return Promise.resolve();
+    const started = this.selectSegment(segment.id, true);
+    this.onceDone = done;
+    return started;
+  }
+
   previous(): Promise<void> {
-    if (this.segments.length === 0) return Promise.resolve();
-    const current = this.indexOf(this.state.selectedSegmentId ?? this.state.activeSegmentId);
-    const target = current < 0 ? this.segments.length - 1 : Math.max(0, current - 1);
-    return this.selectSegment(this.segments[target].id);
+    return this.step(-1);
   }
 
   next(): Promise<void> {
+    return this.step(1);
+  }
+
+  private step(direction: 1 | -1): Promise<void> {
     if (this.segments.length === 0) return Promise.resolve();
-    const current = this.indexOf(this.state.selectedSegmentId ?? this.state.activeSegmentId);
-    const target = current < 0 ? 0 : Math.min(this.segments.length - 1, current + 1);
+    let index = this.practising() ? this.indexOf(this.state.selectedSegmentId) : -1;
+    if (index < 0) {
+      index = lastStartedIndex(this.segments, this.lastTimeMs);
+      // Between two sentences, "previous" is the one that was just spoken.
+      const between = this.segmentAt(this.lastTimeMs) == null;
+      if (direction === -1 && between) index += 1;
+    }
+    const target = Math.min(this.segments.length - 1, Math.max(0, index + direction));
     return this.selectSegment(this.segments[target].id);
   }
 
@@ -256,6 +362,23 @@ export class SubtitlePlaybackController {
     this.update({
       playbackMode: mode,
       isRepeating: this.state.isSessionActive && mode !== "single",
+    });
+    const segment = this.selectedSegment();
+    if (!this.state.isSessionActive || !segment) return;
+    if (this.state.turnMs != null) {
+      this.stopAtEnd();
+      return;
+    }
+    // The running sentence must stop where the new mode expects it.
+    const boundary = mode === "continuous" ? this.lastSegmentEnd() : this.playEnd(segment);
+    if (boundary === this.armedTargetMs) return;
+    const generation = this.session;
+    void this.enqueue(async () => {
+      if (generation !== this.session) return;
+      const token = await this.safe(() => this.port.setPauseAt(boundary), 0);
+      if (generation !== this.session) return;
+      this.gateToken = token;
+      this.armedTargetMs = boundary;
     });
   }
 
@@ -274,7 +397,7 @@ export class SubtitlePlaybackController {
    * selection. Used when the subtitle timing changes (offset, reload).
    */
   cancelSession(): Promise<void> {
-    this.session += 1;
+    this.newSession();
     this.gateToken = 0;
     this.armedTargetMs = null;
     if (this.state.isSessionActive || this.state.isRepeating || this.state.isPausedAtSegmentEnd) {
@@ -296,12 +419,14 @@ export class SubtitlePlaybackController {
    * active highlight follows the new position.
    */
   onManualSeek(positionMs: number): Promise<void> {
-    this.session += 1;
+    this.newSession();
     this.gateToken = 0;
     this.armedTargetMs = null;
     const current = this.segmentAt(positionMs);
+    this.lastTimeMs = positionMs;
     this.update({
       activeSegmentId: current?.id ?? null,
+      focusSegmentId: this.followedId(positionMs),
       isRepeating: false,
       isPausedAtSegmentEnd: false,
       isSessionActive: false,
@@ -314,7 +439,7 @@ export class SubtitlePlaybackController {
 
   /** Exits sentence repetition mode: clears the selection, the gate and the counters. */
   exit(): Promise<void> {
-    this.session += 1;
+    this.newSession();
     this.gateToken = 0;
     this.armedTargetMs = null;
     this.update({
@@ -334,12 +459,13 @@ export class SubtitlePlaybackController {
   reset(): void {
     this.lastTimeMs = 0;
     this.pendingSeekMs = null;
-    this.session += 1;
+    this.newSession();
     this.gateToken = 0;
     this.armedTargetMs = null;
     this.update({
       selectedSegmentId: null,
       activeSegmentId: null,
+      focusSegmentId: null,
       isRepeating: false,
       isPausedAtSegmentEnd: false,
       isSessionActive: false,
@@ -360,6 +486,12 @@ export class SubtitlePlaybackController {
     return null;
   }
 
+  /** While watching: the sentence on screen, or the last one that was spoken. */
+  private followedId(positionMs: number): string | null {
+    const index = Math.max(0, lastStartedIndex(this.segments, positionMs));
+    return this.segments[index]?.id ?? null;
+  }
+
   /** Feeds real MPV events into the sentence state machine. */
   onPlayerEvent(event: PlayerEvent): void {
     switch (event.type) {
@@ -373,6 +505,12 @@ export class SubtitlePlaybackController {
         if (event.paused !== this.state.isPlayerPaused) {
           this.update({ isPlayerPaused: event.paused });
         }
+        // The movie was resumed with the player's own controls while practice
+        // was waiting: the user went back to watching.
+        if (!event.paused && (this.state.isPausedAtSegmentEnd || this.state.turnMs != null)) {
+          this.update({ selectedSegmentId: null });
+          void this.cancelSession();
+        }
         break;
       case "loading":
       case "loaded":
@@ -381,7 +519,7 @@ export class SubtitlePlaybackController {
       case "endFile":
         // The movie ended (or stopped): no sentence session can continue.
         if (this.state.isSessionActive || this.state.isPausedAtSegmentEnd || this.state.isRepeating) {
-          this.session += 1;
+          this.newSession();
           this.gateToken = 0;
           this.armedTargetMs = null;
           this.update({
@@ -403,7 +541,10 @@ export class SubtitlePlaybackController {
   private lastTimeMs = 0;
 
   private handleTime(positionMs: number): void {
-    if (this.segments.length === 0) return;
+    if (this.segments.length === 0) {
+      this.lastTimeMs = positionMs;
+      return;
+    }
     if (this.state.isSessionActive && this.pendingSeekMs != null) {
       // Positions from before our own seek can still arrive; skip them.
       if (Math.abs(positionMs - this.pendingSeekMs) > SEEK_JUMP_MS) return;
@@ -420,20 +561,60 @@ export class SubtitlePlaybackController {
     this.lastTimeMs = positionMs;
     // While paused at a sentence end the selected sentence stays highlighted,
     // even when the pause overshoots into the next cue.
-    if (this.state.isPausedAtSegmentEnd) return;
+    if (this.state.isPausedAtSegmentEnd || this.state.turnMs != null) return;
     const current = this.segmentAt(positionMs);
     if (this.state.isSessionActive) {
       // Single / repeat / repeatCount: the chosen sentence stays active.
       // Continuous: the highlight follows the sentence that is playing.
       if (this.state.playbackMode !== "continuous") return;
       if (!current || current.id === this.state.activeSegmentId) return;
-      this.update({ activeSegmentId: current.id, selectedSegmentId: current.id });
+      this.update({
+        activeSegmentId: current.id,
+        selectedSegmentId: current.id,
+        focusSegmentId: current.id,
+      });
       return;
     }
     // Normal watching: highlight the sentence that is on screen.
-    if ((current?.id ?? null) !== this.state.activeSegmentId) {
-      this.update({ activeSegmentId: current?.id ?? null });
+    const activeSegmentId = current?.id ?? null;
+    const focusSegmentId = this.followedId(positionMs);
+    if (
+      activeSegmentId !== this.state.activeSegmentId ||
+      focusSegmentId !== this.state.focusSegmentId ||
+      this.state.selectedSegmentId != null
+    ) {
+      this.update({ activeSegmentId, focusSegmentId, selectedSegmentId: null });
     }
+  }
+
+  /** Practice waits at the end of the sentence for the next action. */
+  private stopAtEnd(completed = this.state.completedRepetitions): void {
+    this.newSession(); // nothing queued for this session may run any more
+    this.gateToken = 0;
+    this.armedTargetMs = null;
+    this.update({
+      completedRepetitions: completed,
+      isPausedAtSegmentEnd: true,
+      isRepeating: false,
+      isSessionActive: false,
+    });
+  }
+
+  /** Shadow mode: the movie waits while the learner repeats the sentence. */
+  private startTurn(segment: SubtitleSegment, completed: number, replaySame: () => void): void {
+    const spokenMs = segment.endMs - segment.startMs;
+    const turnMs = Math.max(MIN_TURN_MS, Math.round((spokenMs * this.shadow.pausePercent) / 100));
+    this.update({ completedRepetitions: completed, turnMs });
+    this.turnTimer = setTimeout(() => {
+      this.endTurn();
+      if (completed < this.state.repeatCount) {
+        replaySame();
+        return;
+      }
+      const next = this.segments[this.indexOf(segment.id) + 1];
+      if (this.shadow.autoNext && next) void this.selectSegment(next.id);
+      else this.stopAtEnd(completed);
+    }, turnMs);
   }
 
   /**
@@ -466,19 +647,17 @@ export class SubtitlePlaybackController {
         activeSegmentId: segment.id,
         selectedSegmentId: segment.id,
       });
-      void this.startPlayback(segment, segment.endMs, session);
+      void this.startPlayback(segment, this.playEnd(segment), session);
     };
 
-    const stopAtEnd = (): void => {
-      this.session += 1; // nothing queued for this session may run any more
-      this.armedTargetMs = null;
-      this.update({
-        completedRepetitions: completed,
-        isPausedAtSegmentEnd: true,
-        isRepeating: false,
-        isSessionActive: false,
-      });
-    };
+    const stopAtEnd = (): void => this.stopAtEnd(completed);
+
+    const once = this.onceDone;
+    if (once) {
+      stopAtEnd();
+      once();
+      return;
+    }
 
     switch (mode) {
       case "single":
@@ -494,6 +673,9 @@ export class SubtitlePlaybackController {
           stopAtEnd();
         }
         break;
+      case "shadow":
+        this.startTurn(segment, completed, replaySame);
+        break;
       case "continuous": {
         // The boundary is the end of the last sentence, unless the mode was
         // switched to continuous while a shorter boundary was already armed.
@@ -507,13 +689,14 @@ export class SubtitlePlaybackController {
           stopAtEnd();
           break;
         }
-        this.session += 1;
+        this.newSession();
         const generation = this.session;
         const boundary = this.lastSegmentEnd();
         this.armedTargetMs = boundary;
         this.update({
           selectedSegmentId: next.id,
           activeSegmentId: next.id,
+          focusSegmentId: next.id,
           completedRepetitions: completed,
           isPausedAtSegmentEnd: false,
           isRepeating: true,

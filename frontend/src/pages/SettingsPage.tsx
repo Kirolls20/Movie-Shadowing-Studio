@@ -434,6 +434,7 @@ export function SettingsPage() {
                 })
               }
             >
+              <option value="shadow">Shadow (listen, then speak)</option>
               <option value="single">Single play</option>
               <option value="repeat">Repeat until stopped</option>
               <option value="repeatCount">Repeat a number of times</option>
@@ -443,7 +444,7 @@ export function SettingsPage() {
 
           <FieldRow
             label="Default repetition count"
-            hint="Used by the Repeat N mode (2–10 plays)."
+            hint="Plays of each sentence in Shadow and Repeat modes (2–10)."
             htmlFor="setting-default-repeat-count"
           >
             <select
@@ -619,6 +620,10 @@ export function SettingsPage() {
               ["C", "Show or hide subtitles"],
               ["Escape", "Close the cinema menu, then exit fullscreen (return to playback in Learning Mode)"],
               ["Enter / R", "Replay selected sentence / toggle repeat (Learning Mode)"],
+              ["S", "Start or stop shadowing (Learning Mode)"],
+              ["H", "Hide or show the text (Learning Mode)"],
+              ["V", "Save the whole line to your vocabulary (Learning Mode)"],
+              ["P", "Compare the movie with your recording (Learning Mode)"],
             ].map(([key, action]) => (
               <div key={key} className="flex items-center gap-3">
                 <dt className="w-28 shrink-0 rounded border border-border bg-panel-2 px-2 py-0.5 font-mono text-[11px] text-text">

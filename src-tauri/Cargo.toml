@@ -1,8 +1,8 @@
 [package]
 name = "movie-shadowing-studio"
 version = "0.3.0"
-description = "Movie Shadowing Studio - improve English by shadowing local movies"
-authors = ["Movie Shadowing Studio"]
+description = "Mimicut - improve English by shadowing local movies"
+authors = ["Mimicut"]
 edition = "2021"
 rust-version = "1.94"
 

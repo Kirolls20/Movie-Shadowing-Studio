@@ -1,7 +1,13 @@
 use crate::error::{AppError, AppResult};
 use std::ffi::OsStr;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// A sleeping hard disk needs several seconds to start.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Video containers supported in Milestone 1.
 pub const SUPPORTED_EXTENSIONS: [&str; 4] = ["mp4", "mkv", "avi", "mov"];
@@ -60,15 +66,67 @@ pub fn validate_media_file(raw_path: &str) -> AppResult<PathBuf> {
     Ok(path)
 }
 
+/// Windows errors that mean "the drive does not answer", not "this file is bad":
+/// not ready, bad network path, device gone, timeouts and I/O device errors.
+const DRIVE_ERRORS: [i32; 9] = [21, 31, 53, 55, 121, 433, 483, 1117, 1167];
+
+/// Reads small pieces across a movie. A failing or badly connected drive can
+/// still list its files and return the cached start of a movie, so existing is
+/// not enough. A drive that hangs counts as unreadable after `timeout`.
+pub fn check_readable(path: &Path, timeout: Duration) -> AppResult<()> {
+    let drive = path
+        .components()
+        .next()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let drive_error = || {
+        AppError::new(
+            "DRIVE_NOT_RESPONDING",
+            format!(
+                "Drive {drive} is connected but does not answer when the movie is read. The movie may \
+                 be fine. Unplug the drive, plug it into another USB port or use another cable, then \
+                 try again."
+            ),
+        )
+    };
+    let (sender, receiver) = mpsc::channel();
+    let target = path.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = sender.send(read_samples(&target));
+    });
+    match receiver.recv_timeout(timeout) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) if error.raw_os_error().is_some_and(|code| DRIVE_ERRORS.contains(&code)) => {
+            Err(drive_error())
+        }
+        Ok(Err(error)) => Err(AppError::new(
+            "FILE_NOT_READABLE",
+            format!("The movie file cannot be read: {error}"),
+        )),
+        Err(_) => Err(drive_error()),
+    }
+}
+
+fn read_samples(path: &Path) -> std::io::Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut buffer = vec![0; 64 * 1024];
+    for eighths in 0..8 {
+        file.seek(SeekFrom::Start(size / 8 * eighths))?;
+        file.read(&mut buffer)?;
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
-fn hide_console(cmd: &mut Command) {
+pub fn hide_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_cmd: &mut Command) {}
+pub fn hide_console(_cmd: &mut Command) {}
 
 /// Finds an executable on the PATH environment variable.
 pub fn find_executable_on_path(name: &str) -> Option<PathBuf> {

@@ -3,6 +3,7 @@
 
 use super::blocking;
 use crate::error::{AppError, AppResult};
+use crate::services::embedded_subtitles;
 use crate::services::live_subtitles::{LiveOptions, LiveStatus};
 use crate::state::{lock_player, lock_settings, AppState};
 use serde::Serialize;
@@ -24,6 +25,36 @@ pub async fn subtitle_backend_info(app: AppHandle) -> AppResult<SubtitleBackendD
             .py_backend
             .ensure_started(&state.db_path, &state.logs_dir)?;
         Ok(SubtitleBackendDto { base_url })
+    })
+    .await
+}
+
+/// Copies a text subtitle track out of the open movie and returns the SRT path.
+#[tauri::command]
+pub async fn subtitle_extract_embedded(app: AppHandle, track_id: i64) -> AppResult<String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let (player, movie_path, movie_id) = {
+            let slot = lock_player(&state);
+            (slot.player.clone(), slot.file_path.clone(), slot.movie_id)
+        };
+        let (Some(player), Some(movie_path), Some(movie_id)) = (player, movie_path, movie_id)
+        else {
+            return Err(AppError::player_not_ready("No movie is open in the player."));
+        };
+        let (stream_index, codec) = player.embedded_subtitle_source(track_id)?;
+        if embedded_subtitles::is_picture_codec(&codec) {
+            return Err(AppError::new(
+                "PICTURE_SUBTITLE",
+                "These subtitles are pictures, not text. Use Find Subtitles to get a text version.",
+            ));
+        }
+        let folder = state.db_path.with_file_name("subtitles");
+        let output = folder
+            .join(format!("movie-{movie_id}"))
+            .join(format!("embedded-{stream_index}.srt"));
+        embedded_subtitles::extract(&movie_path, stream_index, &output)?;
+        Ok(output.to_string_lossy().into_owned())
     })
     .await
 }

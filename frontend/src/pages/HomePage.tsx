@@ -8,7 +8,9 @@ import { ProgressBar } from "../components/common/ProgressBar";
 import { Spinner } from "../components/common/Spinner";
 import { useLibrary } from "../hooks/useLibrary";
 import { useNavigation } from "../hooks/useNavigation";
+import { useVocabulary } from "../hooks/useVocabulary";
 import { formatDateTime, formatDuration, formatTime, progressPercent } from "../utils/format";
+import { vocabularyStats } from "../utils/vocabulary";
 import { continueWatching, recentlyWatched } from "../utils/library";
 
 function StatTile({ label, value, hint }: { label: string; value: string; hint: string }) {
@@ -26,6 +28,7 @@ export function HomePage() {
   const { movies, loading, importing, importWithDialog, refresh, error, clearError } = useLibrary();
   const inProgress = continueWatching(movies);
   const recent = recentlyWatched(movies);
+  const words = vocabularyStats(useVocabulary().entries);
 
   // Playback updates progress in SQLite; reload it when this page is shown.
   useEffect(() => {
@@ -35,7 +38,7 @@ export function HomePage() {
   return (
     <div className="h-full overflow-y-auto">
       <PageHeader
-        title="Welcome to Movie Shadowing Studio"
+        title="Welcome to Mimicut"
         description="Shadow real English dialogue from movies on your computer. Everything stays local on your PC."
         actions={
           <Button
@@ -202,12 +205,16 @@ export function HomePage() {
               </h2>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <StatTile
-                  label="Practice time"
-                  value="—"
-                  hint="No practice sessions yet. Shadowing practice arrives in a later milestone."
+                  label="Ready to review"
+                  value={String(words.due)}
+                  hint={words.due > 0 ? "Open Practice to review them." : "Nothing is waiting."}
                 />
-                <StatTile label="Sentences shadowed" value="—" hint="No practice data yet." />
-                <StatTile label="Saved expressions" value="—" hint="No vocabulary saved yet." />
+                <StatTile
+                  label="Saved words and phrases"
+                  value={String(words.saved)}
+                  hint={words.saved > 0 ? "From lines in your movies." : "Click a word in Learning Mode to save it."}
+                />
+                <StatTile label="Learned" value={String(words.learned)} hint="Remembered for a month or longer." />
               </div>
             </section>
           </>

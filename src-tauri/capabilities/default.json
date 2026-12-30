@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the main window of Movie Shadowing Studio",
+  "description": "Default capability for the main window of Mimicut",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

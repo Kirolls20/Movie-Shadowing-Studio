@@ -5,6 +5,7 @@ use crate::services::display::{SourceVideo, VideoTransform};
 use crate::services::embed::{
     create_child_container, set_bounds, set_cutouts, set_visible, Cutout,
 };
+use crate::services::media::{check_readable, READ_TIMEOUT};
 use crate::services::mpv::{
     locate_mpv, CinemaDisplay, CinemaSubtitleStyle, MpvPlayer, SpawnOptions,
 };
@@ -84,7 +85,11 @@ pub async fn player_state(app: AppHandle) -> AppResult<PlayerStateDto> {
 /// Opens a library movie in MPV, resuming from the saved position when it is
 /// in the middle of the movie. Starts MPV on first use.
 #[tauri::command]
-pub async fn player_open(app: AppHandle, movie_id: i64) -> AppResult<PlayerStateDto> {
+pub async fn player_open(
+    app: AppHandle,
+    movie_id: i64,
+    start_at_ms: Option<i64>,
+) -> AppResult<PlayerStateDto> {
     blocking(move || {
         let state = app.state::<AppState>();
         let movie = state
@@ -97,6 +102,8 @@ pub async fn player_open(app: AppHandle, movie_id: i64) -> AppResult<PlayerState
                 movie.file_path
             )));
         }
+
+        check_readable(Path::new(&movie.file_path), READ_TIMEOUT)?;
 
         // Live subtitles belong to the movie that was playing.
         state.live_subtitles.stop(false);
@@ -149,7 +156,8 @@ pub async fn player_open(app: AppHandle, movie_id: i64) -> AppResult<PlayerState
                 start_ms = 0;
             }
         }
-        start_ms = start_ms.max(0);
+        // A saved scene opens at its own time.
+        start_ms = start_at_ms.unwrap_or(start_ms).max(0);
 
         {
             let mut slot = lock_player(&state);
@@ -157,6 +165,7 @@ pub async fn player_open(app: AppHandle, movie_id: i64) -> AppResult<PlayerState
             slot.title = Some(movie.title.clone());
             slot.file_path = Some(movie.file_path.clone());
             slot.last_position_ms = start_ms;
+            slot.resume_ms = start_ms;
             slot.last_saved_at = None;
             slot.duration_ms = movie.duration_ms;
             slot.last_error = None;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SubtitlePlaybackController, type SentencePlayerPort } from "./subtitlePlaybackController";
 import type { SubtitleSegment } from "../types";
 
@@ -253,5 +253,157 @@ describe("SubtitlePlaybackController", () => {
       isSessionActive: false,
       isRepeating: false,
     });
+  });
+});
+
+describe("watching and practising", () => {
+  const time = (positionMs: number) => ({ type: "time", positionMs }) as const;
+
+  it("pauses and resumes the movie with Space while just watching", async () => {
+    const { port, controller } = makeController();
+    controller.onPlayerEvent(time(1500));
+    await controller.togglePlayPause();
+    controller.onPlayerEvent({ type: "paused", paused: true });
+    await controller.togglePlayPause();
+    expect(port.calls).toEqual(["pause", "play"]);
+  });
+
+  it("keeps the last spoken sentence in view between sentences", () => {
+    const { controller } = makeController();
+    controller.onPlayerEvent(time(1500));
+    controller.onPlayerEvent(time(2200));
+    expect(controller.getState()).toMatchObject({
+      activeSegmentId: null,
+      focusSegmentId: SEGMENTS[0].id,
+    });
+  });
+
+  it("moves from the current position, not to the ends of the movie", async () => {
+    for (const [position, previous, next] of [
+      [2200, 0, 1], // between sentences: the one just spoken, and the coming one
+      [2700, 0, 2], // inside the second sentence
+      [100, 0, 0], // before the first sentence
+    ]) {
+      for (const [action, expected] of [["previous", previous], ["next", next]] as const) {
+        const { controller } = makeController();
+        controller.onPlayerEvent(time(position));
+        await controller[action]();
+        expect(controller.getState().selectedSegmentId).toBe(SEGMENTS[expected].id);
+      }
+    }
+  });
+
+  it("follows the movie again when it is resumed after practice", async () => {
+    const { port, controller } = makeController();
+    await controller.selectSegment(SEGMENTS[0].id);
+    controller.onPlayerEvent({ type: "paused", paused: true });
+    controller.onPlayerEvent({ type: "pauseAtReached", token: port.nextToken, positionMs: 2000 });
+    controller.onPlayerEvent({ type: "paused", paused: false });
+    controller.onPlayerEvent(time(2100));
+    controller.onPlayerEvent(time(2600));
+    expect(controller.getState()).toMatchObject({
+      selectedSegmentId: null,
+      isPausedAtSegmentEnd: false,
+      focusSegmentId: SEGMENTS[1].id,
+    });
+  });
+
+  it("stops at the sentence end after switching from continuous to single", async () => {
+    const { port, controller } = makeController();
+    controller.setMode("continuous");
+    await controller.selectSegment(SEGMENTS[0].id);
+    controller.setMode("single");
+    await flush();
+    expect(port.calls.at(-1)).toBe("boundary:2000");
+    controller.onPlayerEvent({ type: "pauseAtReached", token: port.nextToken, positionMs: 2000 });
+    expect(controller.getState().isPausedAtSegmentEnd).toBe(true);
+  });
+
+  it("adds a little sound around a sentence but never a neighbour", async () => {
+    const port = fakePort();
+    const controller = new SubtitlePlaybackController(port, { leadMs: 300, tailMs: 800 });
+    controller.setSegments(SEGMENTS);
+    await controller.selectSegment(SEGMENTS[1].id);
+    expect(port.calls).toEqual(["boundary:4000", "seek:2200", "play"]);
+  });
+});
+
+describe("Shadow mode", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  async function start(autoNext = true) {
+    const made = makeController();
+    made.controller.setMode("shadow");
+    made.controller.setRepeatCount(2);
+    made.controller.setShadowOptions({ pausePercent: 200, autoNext });
+    await made.controller.selectSegment(SEGMENTS[0].id);
+    const reachEnd = async () => {
+      made.controller.onPlayerEvent({ type: "paused", paused: true });
+      made.controller.onPlayerEvent({
+        type: "pauseAtReached",
+        token: made.port.nextToken,
+        positionMs: 2000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    return { ...made, reachEnd };
+  }
+  const plays = (port: FakePort) => port.calls.filter((call) => call === "play").length;
+
+  it("waits for the learner, repeats, then goes to the next sentence", async () => {
+    const { port, controller, reachEnd } = await start();
+    await reachEnd();
+    expect(controller.getState()).toMatchObject({ turnMs: 2000, isSessionActive: true });
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(plays(port)).toBe(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(plays(port)).toBe(2);
+    expect(controller.getState().turnMs).toBeNull();
+    await reachEnd();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(controller.getState()).toMatchObject({
+      selectedSegmentId: SEGMENTS[1].id,
+      completedRepetitions: 0,
+    });
+  });
+
+  it("stays on the sentence without automatic next", async () => {
+    const { controller, reachEnd } = await start(false);
+    for (let i = 0; i < 2; i += 1) {
+      await reachEnd();
+      await vi.advanceTimersByTimeAsync(2100);
+    }
+    expect(controller.getState()).toMatchObject({
+      selectedSegmentId: SEGMENTS[0].id,
+      isPausedAtSegmentEnd: true,
+    });
+  });
+
+  it("never continues after a pause, exit or choice during the turn", async () => {
+    const actions: ((c: SubtitlePlaybackController) => unknown)[] = [
+      (c) => c.togglePlayPause(),
+      (c) => c.exit(),
+      (c) => c.reset(),
+      (c) => c.setMode("single"),
+      (c) => c.onPlayerEvent({ type: "paused", paused: false }),
+    ];
+    for (const action of actions) {
+      const { port, controller, reachEnd } = await start();
+      await reachEnd();
+      action(controller);
+      expect(controller.getState().turnMs).toBeNull();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(plays(port)).toBe(1);
+    }
+  });
+
+  it("plays a sentence once for comparing, then reports the end", async () => {
+    const { controller, reachEnd } = await start();
+    const done = vi.fn();
+    await controller.playOnce(done);
+    await reachEnd();
+    expect(done).toHaveBeenCalledOnce();
+    expect(controller.getState()).toMatchObject({ turnMs: null, isPausedAtSegmentEnd: true });
   });
 });

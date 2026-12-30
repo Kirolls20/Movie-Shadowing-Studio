@@ -193,3 +193,16 @@ input[type="range"].cinema-slider:disabled {
   cursor: default;
   opacity: 0.4;
 }
+
+/* Learning Mode: remaining time of "your turn". */
+.shadow-turn {
+  animation: shadow-turn linear forwards;
+}
+@keyframes shadow-turn {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0;
+  }
+}

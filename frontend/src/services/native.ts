@@ -11,12 +11,17 @@ import type {
   Diagnostics,
   LibraryMovie,
   LiveSubtitleStatus,
+  NewVocabulary,
   PlayerEvent,
   PlayerState,
+  ReviewGrade,
+  SavedVocabulary,
+  SceneMedia,
   SubtitleBackendInfo,
   CropDetection,
   SurfaceLayout,
   VideoTransform,
+  VocabularyEntry,
 } from "../types";
 
 export const PLAYER_EVENT_NAME = "player:event";
@@ -31,6 +36,17 @@ export const nativeApi = {
   listMovies: (): Promise<LibraryMovie[]> => invoke<LibraryMovie[]>("movies_list"),
   removeMovie: (id: number): Promise<void> => invoke<void>("remove_movie", { id }),
 
+  // Vocabulary
+  vocabularyList: (): Promise<VocabularyEntry[]> => invoke<VocabularyEntry[]>("vocabulary_list"),
+  vocabularyAdd: (item: NewVocabulary): Promise<SavedVocabulary> =>
+    invoke<SavedVocabulary>("vocabulary_add", { item }),
+  vocabularySetNote: (id: number, note: string): Promise<VocabularyEntry> =>
+    invoke<VocabularyEntry>("vocabulary_set_note", { id, note }),
+  vocabularyReview: (id: number, grade: ReviewGrade): Promise<VocabularyEntry> =>
+    invoke<VocabularyEntry>("vocabulary_review", { id, grade }),
+  vocabularyRemove: (id: number): Promise<void> => invoke<void>("vocabulary_remove", { id }),
+  vocabularyScene: (id: number): Promise<SceneMedia> => invoke<SceneMedia>("vocabulary_scene", { id }),
+
   // Settings / diagnostics
   settingsGet: (): Promise<AppSettings> => invoke<AppSettings>("settings_get"),
   settingsUpdate: (settings: AppSettings): Promise<AppSettings> =>
@@ -39,7 +55,8 @@ export const nativeApi = {
 
   // Player
   playerState: (): Promise<PlayerState> => invoke<PlayerState>("player_state"),
-  playerOpen: (movieId: number): Promise<PlayerState> => invoke<PlayerState>("player_open", { movieId }),
+  playerOpen: (movieId: number, startAtMs: number | null = null): Promise<PlayerState> =>
+    invoke<PlayerState>("player_open", { movieId, startAtMs }),
   playerClose: (): Promise<void> => invoke<void>("player_close"),
   playerPlay: (): Promise<void> => invoke<void>("player_play"),
   playerPause: (): Promise<void> => invoke<void>("player_pause"),
@@ -86,6 +103,10 @@ export const nativeApi = {
 
   // Subtitles backend (Python/FastAPI sidecar): parsing, segments, offset.
   subtitleBackendInfo: (): Promise<SubtitleBackendInfo> => invoke<SubtitleBackendInfo>("subtitle_backend_info"),
+
+  /** Copies a text subtitle track out of the movie; resolves to an SRT path. */
+  subtitleExtractEmbedded: (trackId: number): Promise<string> =>
+    invoke<string>("subtitle_extract_embedded", { trackId }),
 
   // Live subtitles: made from the movie's own audio while it plays.
   liveSubtitlesStart: (): Promise<void> => invoke<void>("live_subtitles_start"),

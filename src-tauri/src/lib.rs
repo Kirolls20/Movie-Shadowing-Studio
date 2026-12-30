@@ -7,6 +7,7 @@ use services::db::Database;
 use services::settings::SettingsStore;
 use state::{AppState, PlayerSlot};
 use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
 use tauri::{Emitter, LogicalSize, Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -16,14 +17,20 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            let data_dir = handle
-                .path()
-                .app_data_dir()
-                .map_err(|e| format!("Could not resolve the app data directory: {e}"))?;
-            let config_dir = handle
-                .path()
-                .app_config_dir()
-                .map_err(|e| format!("Could not resolve the app config directory: {e}"))?;
+            // MSS_DATA_DIR keeps everything in one other folder, for example in tests.
+            let (data_dir, config_dir): (PathBuf, PathBuf) = match std::env::var_os("MSS_DATA_DIR") {
+                Some(folder) => (folder.clone().into(), folder.into()),
+                None => (
+                    handle
+                        .path()
+                        .app_data_dir()
+                        .map_err(|e| format!("Could not resolve the app data directory: {e}"))?,
+                    handle
+                        .path()
+                        .app_config_dir()
+                        .map_err(|e| format!("Could not resolve the app config directory: {e}"))?,
+                ),
+            };
             let thumbnails_dir = data_dir.join("thumbnails");
             let logs_dir = data_dir.join("logs");
             std::fs::create_dir_all(&thumbnails_dir)?;
@@ -102,9 +109,16 @@ pub fn run() {
             commands::player::player_reload_subtitle,
             commands::player::player_remove_subtitle,
             commands::subtitles::subtitle_backend_info,
+            commands::subtitles::subtitle_extract_embedded,
             commands::subtitles::live_subtitles_start,
             commands::subtitles::live_subtitles_stop,
             commands::subtitles::live_subtitles_status,
+            commands::vocabulary::vocabulary_add,
+            commands::vocabulary::vocabulary_list,
+            commands::vocabulary::vocabulary_set_note,
+            commands::vocabulary::vocabulary_review,
+            commands::vocabulary::vocabulary_remove,
+            commands::vocabulary::vocabulary_scene,
             commands::settings::settings_get,
             commands::settings::settings_update,
             commands::settings::app_diagnostics,
@@ -130,7 +144,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("failed to build the Movie Shadowing Studio application")
+        .expect("failed to build the Mimicut application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 state::save_window_preferences(app_handle);

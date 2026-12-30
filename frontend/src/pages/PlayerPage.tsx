@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Search,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/common/Button";
 import { IconButton } from "../components/common/IconButton";
 import { Spinner } from "../components/common/Spinner";
@@ -16,12 +16,15 @@ import { CinemaPlayer } from "../components/player/CinemaPlayer";
 import { FindSubtitlesDialog } from "../components/player/FindSubtitlesDialog";
 import { PlayerControls } from "../components/player/PlayerControls";
 import { SubtitleStudyPanel } from "../components/player/SubtitleStudyPanel";
+import { useWordSaver } from "../components/player/WordSaver";
 import { useNavigation } from "../hooks/useNavigation";
 import { usePlayer } from "../hooks/usePlayer";
 import { usePlayerHotkeys } from "../hooks/usePlayerHotkeys";
 import { useSettings } from "../hooks/useSettings";
+import { useShadowPractice } from "../hooks/useShadowPractice";
 import { useSubtitleStudy, type SubtitleStudyApi } from "../hooks/useSubtitleStudy";
 import { useVideoBounds } from "../hooks/useVideoBounds";
+import { useVocabulary } from "../hooks/useVocabulary";
 import { cn } from "../utils/cn";
 import { formatTime } from "../utils/format";
 
@@ -68,6 +71,7 @@ function NoMovieSelected() {
 export function PlayerPage({ movieId }: { movieId: number | null }) {
   const { settings } = useSettings();
   const { openMovie, closePlayer } = usePlayer();
+  const { startAtMs } = useNavigation();
   const study = useSubtitleStudy(movieId);
   const [findOpen, setFindOpen] = useState(false);
 
@@ -78,11 +82,11 @@ export function PlayerPage({ movieId }: { movieId: number | null }) {
       return;
     }
     setFindOpen(false);
-    void openMovie(movieId);
+    void openMovie(movieId, startAtMs);
     return () => {
       void closePlayer();
     };
-  }, [movieId, openMovie, closePlayer]);
+  }, [movieId, startAtMs, openMovie, closePlayer]);
 
   if (movieId == null) {
     return <NoMovieSelected />;
@@ -146,6 +150,19 @@ function LearningPlayer({
 
   const subtitleMode = settings?.subtitleMode ?? "cinema";
   const panelVisible = settings?.subtitlePanelVisible ?? true;
+  const practice = useShadowPractice(study, movieId);
+  const vocabulary = useVocabulary();
+  const saver = useWordSaver(vocabulary, movieId, () => {
+    // Time to think: the line stays while the learner chooses words.
+    if (!study.playbackState.isPlayerPaused || study.playbackState.turnMs != null) {
+      study.togglePlayPause();
+    }
+  });
+  const saverRef = useRef(saver);
+  saverRef.current = saver;
+
+  // Practice belongs to this mode: Cinema Mode must not stop at sentences.
+  useEffect(() => () => study.exit(), [study.exit]);
 
   const surfaceRef = useVideoBounds<HTMLDivElement>(movieId != null);
 
@@ -213,6 +230,7 @@ function LearningPlayer({
           if (tag === "button") return;
           event.preventDefault();
           event.stopImmediatePropagation();
+          if (event.repeat) return;
           study.togglePlayPause();
           break;
         case "Enter":
@@ -226,6 +244,26 @@ function LearningPlayer({
           event.preventDefault();
           event.stopImmediatePropagation();
           study.toggleRepeat();
+          break;
+        case "s":
+        case "S":
+          event.preventDefault();
+          practice.toggleRunning();
+          break;
+        case "h":
+        case "H":
+          event.preventDefault();
+          practice.toggleText();
+          break;
+        case "p":
+        case "P":
+          event.preventDefault();
+          practice.compare();
+          break;
+        case "v":
+        case "V":
+          event.preventDefault();
+          if (study.currentSegment && panelVisible) saverRef.current.pickLine(study.currentSegment);
           break;
         case "Escape":
           if (
@@ -252,6 +290,11 @@ function LearningPlayer({
     study.togglePlayPause,
     study.toggleRepeat,
     study.exit,
+    study.currentSegment,
+    panelVisible,
+    practice.toggleRunning,
+    practice.toggleText,
+    practice.compare,
     study.playbackState.isSessionActive,
     study.playbackState.isPausedAtSegmentEnd,
     study.playbackState.selectedSegmentId,
@@ -268,6 +311,15 @@ function LearningPlayer({
         "flex h-full min-h-0 flex-col bg-app",
         isFullscreen && "fixed inset-0 z-50 bg-app",
       )}
+      onClick={(event) => {
+        // After a mouse click, Space must control the sentence and not press
+        // the same button again. Keyboard clicks (detail 0) keep the focus.
+        if (event.detail > 0) (event.target as HTMLElement).closest("button")?.blur();
+      }}
+      onChange={(event) => {
+        const target = event.target as HTMLElement;
+        if (target.tagName === "SELECT") target.blur();
+      }}
     >
       {!isFullscreen && (
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-panel px-3.5">
@@ -390,7 +442,7 @@ function LearningPlayer({
         </div>
 
         {learningPanelShown && (
-          <SubtitleStudyPanel study={study} onFindSubtitles={onOpenFind} />
+          <SubtitleStudyPanel study={study} practice={practice} saver={saver} onFindSubtitles={onOpenFind} />
         )}
       </div>
 

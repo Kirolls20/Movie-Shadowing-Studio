@@ -1071,8 +1071,8 @@ impl MpvPlayer {
             "--save-position-on-quit=no".into(),
             "--ytdl=no".into(),
             "--load-scripts=no".into(),
-            "--audio-client-name=Movie Shadowing Studio".into(),
-            "--title=Movie Shadowing Studio Player".into(),
+            "--audio-client-name=Mimicut".into(),
+            "--title=Mimicut Player".into(),
             // Hide the mouse pointer over the video after a short idle period.
             "--cursor-autohide=1500".into(),
             "--cursor-autohide-fs-only=no".into(),
@@ -1518,6 +1518,29 @@ impl MpvPlayer {
             path: track["external-filename"].as_str().map(str::to_string),
             stream_index: track["ff-index"].as_i64(),
             start_time,
+        })
+    }
+
+    /// FFmpeg stream index and codec of a subtitle track inside the movie.
+    pub fn embedded_subtitle_source(&self, track_id: i64) -> AppResult<(i64, String)> {
+        self.track_list()?
+            .into_iter()
+            .find(|track| {
+                track["type"] == "sub" && track["id"] == track_id && track["external"] != true
+            })
+            .and_then(|track| {
+                let codec = track["codec"].as_str().unwrap_or("").to_string();
+                Some((track["ff-index"].as_i64()?, codec))
+            })
+            .ok_or_else(|| AppError::invalid_argument("This subtitle is not inside the movie."))
+    }
+
+    /// FFmpeg stream index of the audio that is playing now.
+    pub fn selected_audio_stream(&self) -> Option<i64> {
+        self.track_list().ok()?.into_iter().find_map(|track| {
+            let playing =
+                track["type"] == "audio" && track["selected"] == true && track["external"] != true;
+            playing.then(|| track["ff-index"].as_i64()).flatten()
         })
     }
 

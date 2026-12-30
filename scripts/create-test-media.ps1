@@ -1,4 +1,4 @@
-# Creates small sample videos for manual testing of Movie Shadowing Studio.
+# Creates small sample videos for manual testing of Mimicut.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-test-media.ps1
 # Files are written to .\test-media (git-ignored). Requires ffmpeg on PATH.
 param(

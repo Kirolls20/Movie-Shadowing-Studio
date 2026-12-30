@@ -1,4 +1,7 @@
-# Movie Shadowing Studio
+# Mimicut
+
+_Mimic the lines, cut by cut._ Formerly Movie Shadowing Studio; the app ID, data folder and
+code names keep the old name so existing libraries and settings still work.
 
 A native Windows desktop app for improving English listening, speaking, pronunciation, accent and
 fluency by shadowing dialogue from movies that are already on your computer. All media stays local:
@@ -513,6 +516,37 @@ Learning Mode. Everything runs on this PC; no audio leaves it.
   file, its offset and its study sentences are kept while live subtitles are on.
 - An NVIDIA card is used when present; other cards are not supported by the speech library.
 
+### Shadowing practice (Learning Mode)
+
+**Start shadowing** (S) plays a sentence, pauses for the learner's turn, repeats this for the chosen
+number of times and goes to the next sentence. The turn is 100-300 % of the sentence length and at
+least 1.8 s. The rules live in `subtitlePlaybackController.ts`.
+
+- **Record me** records each turn. **Hear yourself** and **Compare** (P: the movie, then you) play it
+  back. Recordings stay in memory (the last 30) and are lost when the player closes.
+- **Hide text** (H) blurs the sentences and hides the subtitle in the picture.
+- **Practise with these subtitles** copies a text track out of the movie with FFmpeg into
+  `subtitles/movie-<id>/` in the app data folder. The movie is only read. Picture subtitles
+  (PGS, VobSub) have no text and cannot be used.
+- Sentences play 150 ms earlier and 250 ms longer than their subtitle, but never into a neighbour.
+- Sound descriptions such as `[DOOR CREAKS]` are not practice sentences.
+
+### Vocabulary and review
+
+- **Save:** in Learning Mode, click a word in the current sentence, or the first and last word of a
+  phrase; **V** takes the whole line. The movie pauses. A meaning is optional; Enter saves. Saved words
+  are underlined in later sentences.
+- **Kept with each word** (`vocabulary` table, migration 0005): the line, its movie and time, the same
+  moment from a subtitle file in another language when the movie has one, and a small picture and sound
+  clip in `vocabulary/` in the app data folder (needs FFmpeg). Reviews therefore work without the movie,
+  and words stay when a movie is removed from the library.
+- **Review** (Practice page): type the missing words, hear the line, say it, then choose Again, Good or
+  Easy. Good moves through 1, 3, 7, 14, 30, 60 and 120 days; Easy skips a step; Again starts over. The
+  rules are in `services/vocabulary.rs`.
+- The app has no dictionary: meanings are written by the learner or come from the second subtitle.
+
+`MSS_DATA_DIR` moves all app data to another folder, which keeps tests away from real data.
+
 ### Alternatives considered
 
 | Approach | Windows | Tauri | Verdict |
@@ -576,7 +610,8 @@ Stored in `settings.json` in the app config directory: `theme` (dark/light), `de
 `subtitleTextColor`, `subtitleHighlightColor`, `subtitleBackgroundOpacity`, `subtitlePosition`
 (`bottom` / `top`), `subtitleMaxWidth` (40–100 %), `subtitlePanelHeight`, `subtitlePanelPosition`
 (`bottom` / `right`), `subtitleAutoScroll`, `defaultSubtitlePlaybackMode` (`single` / `repeat` /
-`repeatCount` / `continuous`) and `defaultRepeatCount` (2–10). Values are normalized in Rust before
+`repeatCount` / `continuous` / `shadow`), `defaultRepeatCount` (2–10), `shadowPausePercent`,
+`shadowAutoNext` and `shadowRecord`. Values are normalized in Rust before
 saving; older settings files load with sensible defaults. The discovery search language and
 hearing-impaired preference are stored in SQLite (`subtitle_preferences`).
 
@@ -690,8 +725,8 @@ tools), with `CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0` to keep memory in check:
   was available; the API client, matching, safe storage, validation and failure paths are covered by
   tests with a fake provider/transport.
 - Selected downloaded/imported subtitles persist per movie and are restored on open. Embedded
-  subtitle tracks are still selected by language in the player; they have no file path and cannot be
-  parsed into study sentences.
+  subtitle tracks are still selected by language in the player; text tracks become study sentences
+  after **Practise with these subtitles**, which needs FFmpeg.
 - Cinema Mode subtitles are drawn in an HTML strip beside the MPV picture (below or above it), not
   on top of the video, because the MPV surface is a native child window that HTML cannot cover.
   Learning Mode keeps MPV's own subtitle drawing (C toggles it).

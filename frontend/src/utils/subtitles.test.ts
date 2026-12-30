@@ -1,3 +1,4 @@
+import { hasSpokenText } from "./subtitles";
 import { describe, expect, it } from "vitest";
 import type { SubtitleTrack } from "../types";
 import { languageCode, languageName, trackDisplayName } from "./subtitles";
@@ -60,5 +61,16 @@ describe("trackDisplayName", () => {
     expect(trackDisplayName(track({ external: true, fileName: "My Subs.ass" }))).toBe(
       "My Subs.ass",
     );
+  });
+});
+
+describe("hasSpokenText", () => {
+  it("leaves out sound descriptions but keeps speech in any language", () => {
+    for (const text of ["[DOOR CREAKS]", "(sighs)", "♪ ♪", "♪ La la ♪", "...", "ATTENDANT [IN JAPANESE]:"]) {
+      expect(hasSpokenText(text), text).toBe(false);
+    }
+    for (const text of ["COBB: Go.", "[SIGHS] Fine.", "<i>Yes</i>", "مرحبا", "1999", "NO!", "He said:"]) {
+      expect(hasSpokenText(text), text).toBe(true);
+    }
   });
 });

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { subtitleService } from "../services/subtitleService";
-import { INITIAL_SUBTITLE_PLAYBACK_STATE, SubtitlePlaybackController } from "../services/subtitlePlaybackController";
+import {
+  DEFAULT_SHADOW_OPTIONS,
+  INITIAL_SUBTITLE_PLAYBACK_STATE,
+  lastStartedIndex,
+  SubtitlePlaybackController,
+} from "../services/subtitlePlaybackController";
 import { videoPlayerService } from "../services/videoPlayerService";
 import type {
   SubtitleDownloadResponse,
@@ -11,6 +16,7 @@ import type {
 } from "../types";
 import { usePlayer } from "./usePlayer";
 import { isLiveOn } from "../utils/liveSubtitles";
+import { hasSpokenText, languageCode } from "../utils/subtitles";
 import { useSettings } from "./useSettings";
 
 export interface SubtitleStudyApi {
@@ -19,7 +25,13 @@ export interface SubtitleStudyApi {
   selectedFileId: number | null;
   selectedFile: SubtitleFileSummary | null;
   detail: SubtitleFileDetail | null;
+  /** Sentences with spoken text; sound descriptions are left out. */
   segments: SubtitleSegment[];
+  /** Selected or playing sentence, or the last one spoken. */
+  currentSegment: SubtitleSegment | null;
+  currentIndex: number;
+  /** Subtitles are being copied out of the movie. */
+  extracting: boolean;
   playbackState: SubtitlePlaybackState;
   loading: boolean;
   error: string | null;
@@ -29,6 +41,8 @@ export interface SubtitleStudyApi {
   loadDownloadedFile: (detail: SubtitleFileDetail, payload?: SubtitleDownloadResponse) => Promise<void>;
   redownload: (fileId: number) => Promise<SubtitleDownloadResponse>;
   importFile: () => Promise<void>;
+  /** Prepares the selected subtitle track inside the movie for study. */
+  studyEmbedded: () => Promise<void>;
   reload: () => Promise<void>;
   remove: (fileId?: number) => Promise<void>;
   adjustOffset: (deltaMs: number) => Promise<void>;
@@ -41,7 +55,13 @@ export interface SubtitleStudyApi {
   setRepeatCount: (count: number) => void;
   toggleRepeat: () => void;
   exit: () => void;
+  startShadowing: () => void;
+  /** Plays the current sentence once, then calls `done`. */
+  playOnce: (done: () => void) => void;
 }
+
+/** Subtitles often cut the first and last sound of a sentence. */
+const PADDING = { leadMs: 150, tailMs: 250 };
 
 /** Stable reference, so effects do not re-run on every render without a study file. */
 const NO_SEGMENTS: SubtitleSegment[] = [];
@@ -61,6 +81,7 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     ...INITIAL_SUBTITLE_PLAYBACK_STATE,
   }));
   const [loading, setLoading] = useState(false);
+  const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Movie id for which the file list has finished loading once. */
   const [loadedMovieId, setLoadedMovieId] = useState<number | null>(null);
@@ -96,12 +117,23 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
   );
 
   if (!controllerRef.current) {
-    controllerRef.current = new SubtitlePlaybackController(port);
+    controllerRef.current = new SubtitlePlaybackController(port, PADDING);
     controllerRef.current.subscribe(setPlaybackState);
   }
   const controller = controllerRef.current;
 
-  const segments = detail?.segments ?? NO_SEGMENTS;
+  const segments = useMemo(
+    () => detail?.segments.filter((segment) => hasSpokenText(segment.text)) ?? NO_SEGMENTS,
+    [detail],
+  );
+  const currentIndex = useMemo(() => {
+    const index = segments.findIndex((segment) => segment.id === playbackState.focusSegmentId);
+    // Before the first position report, for example right after loading a file.
+    return index >= 0 || segments.length === 0
+      ? index
+      : Math.max(0, lastStartedIndex(segments, player.state.positionMs));
+    // The position matters only until the controller reports a sentence.
+  }, [segments, playbackState.focusSegmentId, player.state.positionMs]);
   const selectedTrack = player.state.subtitleTracks.find((t) => t.selected) ?? null;
   const embeddedSelected = !!selectedTrack && !selectedTrack.external;
 
@@ -119,6 +151,13 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     // settings must not reset the repetition mode chosen during practice.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller, settings?.defaultSubtitlePlaybackMode, settings?.defaultRepeatCount, movieId]);
+
+  useEffect(() => {
+    controller.setShadowOptions({
+      pausePercent: settings?.shadowPausePercent ?? DEFAULT_SHADOW_OPTIONS.pausePercent,
+      autoNext: settings?.shadowAutoNext ?? DEFAULT_SHADOW_OPTIONS.autoNext,
+    });
+  }, [controller, settings?.shadowPausePercent, settings?.shadowAutoNext]);
 
   // Load file list when movie changes. The selected subtitle is restored from
   // SQLite so it persists across app restarts.
@@ -400,13 +439,13 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     [controller],
   );
 
-  const importFile = useCallback(async () => {
+  const importPath = useCallback(async (getPath: () => Promise<string | null>, language?: string | null) => {
     if (movieId == null) return;
     try {
-      const path = await videoPlayerService.pickSubtitleFile();
-      if (!path) return;
+      const path = await getPath();
+      if (!path || movieIdRef.current !== movieId) return;
       setLoading(true);
-      const d = await subtitleService.importFile(movieId, path);
+      const d = await subtitleService.importFile(movieId, path, language);
       await controller.cancelSession();
       try {
         await videoPlayerService.addSubtitleFile(d.filePath);
@@ -425,6 +464,27 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
       setLoading(false);
     }
   }, [movieId, controller]);
+
+  const importFile = useCallback(
+    () => importPath(() => videoPlayerService.pickSubtitleFile()),
+    [importPath],
+  );
+
+  const studyEmbedded = useCallback(async () => {
+    if (!selectedTrack || selectedTrack.external) return;
+    setLoading(true);
+    setExtracting(true);
+    try {
+      await importPath(
+        () => videoPlayerService.extractEmbeddedSubtitle(selectedTrack.id),
+        // "eng" and "en" must count as the same language.
+        languageCode(selectedTrack.lang),
+      );
+    } finally {
+      setExtracting(false);
+      setLoading(false);
+    }
+  }, [importPath, selectedTrack]);
 
   const reload = useCallback(async () => {
     const fileId = selectedFileIdRef.current;
@@ -510,6 +570,12 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
   const setRepeatCount = useCallback((c: number) => controller.setRepeatCount(c), [controller]);
   const toggleRepeat = useCallback(() => controller.toggleRepeat(), [controller]);
   const exit = useCallback(() => void controller.exit(), [controller]);
+  const currentId = segments[currentIndex]?.id;
+  const startShadowing = useCallback(() => {
+    controller.setMode("shadow");
+    if (currentId) void controller.selectSegment(currentId);
+  }, [controller, currentId]);
+  const playOnce = useCallback((done: () => void) => void controller.playOnce(done), [controller]);
   const clearError = useCallback(() => setError(null), []);
 
   const selectedFile = useMemo(
@@ -524,6 +590,9 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     selectedFile,
     detail,
     segments,
+    currentSegment: segments[currentIndex] ?? null,
+    currentIndex,
+    extracting,
     playbackState,
     loading,
     error,
@@ -532,6 +601,7 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     loadDownloadedFile,
     redownload,
     importFile,
+    studyEmbedded,
     reload,
     remove,
     adjustOffset,
@@ -544,5 +614,7 @@ export function useSubtitleStudy(movieId: number | null): SubtitleStudyApi {
     setRepeatCount,
     toggleRepeat,
     exit,
+    startShadowing,
+    playOnce,
   };
 }

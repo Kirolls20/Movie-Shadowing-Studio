@@ -1,7 +1,8 @@
 use crate::error::AppResult;
 use crate::services::db::{Database, LibraryEntry, Movie};
 use crate::services::media::{
-    clean_path_input, extract_thumbnail, probe_metadata, validate_media_file,
+    check_readable, clean_path_input, extract_thumbnail, probe_metadata, validate_media_file,
+    READ_TIMEOUT,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
@@ -55,6 +56,7 @@ pub fn entry_to_dto(entry: LibraryEntry) -> MovieDto {
 ///   returns the existing record instead of duplicating it.
 pub fn import_movie(db: &Database, thumbnails_dir: &Path, raw_path: &str) -> AppResult<Movie> {
     let path = validate_media_file(raw_path)?;
+    check_readable(&path, READ_TIMEOUT)?;
     let path_string = clean_path_input(raw_path);
     let metadata = probe_metadata(&path);
 

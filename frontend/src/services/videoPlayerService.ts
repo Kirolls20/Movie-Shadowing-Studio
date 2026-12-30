@@ -64,9 +64,9 @@ export class VideoPlayerService {
   }
 
   /** Opens a library movie in MPV and returns the resulting player state. */
-  async openMovie(movieId: number): Promise<PlayerState> {
+  async openMovie(movieId: number, startAtMs: number | null = null): Promise<PlayerState> {
     await this.ensureSubscribed();
-    return nativeApi.playerOpen(movieId);
+    return nativeApi.playerOpen(movieId, startAtMs);
   }
 
   async play(): Promise<void> {
@@ -103,6 +103,11 @@ export class VideoPlayerService {
   }
 
   /** Selects a subtitle track by id, or turns subtitles off with `null`. */
+  /** Copies subtitles from inside the movie to an SRT file for sentence study. */
+  extractEmbeddedSubtitle(trackId: number): Promise<string> {
+    return nativeApi.subtitleExtractEmbedded(trackId);
+  }
+
   /** Turns live subtitles on (again with current settings) or off. */
   async setLiveSubtitles(enabled: boolean): Promise<void> {
     await (enabled ? nativeApi.liveSubtitlesStart() : nativeApi.liveSubtitlesStop());

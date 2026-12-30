@@ -83,6 +83,7 @@ fn cinema_preferences_persist_and_are_clamped() {
         cinema_display_mode: "warp".into(),
         live_subtitle_language: "en; rm".into(),
         live_subtitle_quality: "huge".into(),
+        shadow_pause_percent: 5,
         window_width: 10,
         window_height: 10,
         ..AppSettings::default()
@@ -99,6 +100,7 @@ fn cinema_preferences_persist_and_are_clamped() {
     assert_eq!(bad.cinema_display_mode, "fit");
     assert_eq!(bad.live_subtitle_language, "auto");
     assert_eq!(bad.live_subtitle_quality, "accurate");
+    assert_eq!(bad.shadow_pause_percent, 100);
     assert_eq!(bad.window_width, 1024);
     assert_eq!(bad.window_height, 660);
 }

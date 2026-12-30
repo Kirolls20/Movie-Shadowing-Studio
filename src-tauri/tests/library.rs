@@ -149,3 +149,19 @@ fn removing_from_library_never_deletes_the_original_file() {
     assert!(db.get_movie(movie.id).unwrap().is_none());
     assert!(std::path::Path::new(&thumbnail).is_file());
 }
+
+/// Windows still lists such a file, but no program can read it.
+#[test]
+fn a_movie_that_cannot_be_read_is_not_imported() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("locked.mkv");
+    std::fs::write(&path, vec![1u8; 300_000]).unwrap();
+    let locked = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let error = import_movie(&db, dir.path(), path.to_str().unwrap()).unwrap_err();
+    assert_eq!(error.code, "FILE_NOT_READABLE");
+    assert!(db.list_library().unwrap().is_empty());
+    drop(locked);
+    assert!(import_movie(&db, dir.path(), path.to_str().unwrap()).is_ok());
+}

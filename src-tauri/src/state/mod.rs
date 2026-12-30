@@ -1,12 +1,13 @@
 use crate::services::db::Database;
 use crate::services::embed::Cutout;
 use crate::services::live_subtitles::LiveSubtitles;
+use crate::services::media::{check_readable, READ_TIMEOUT};
 use crate::services::mpv::{MpvPlayer, MpvSnapshot, PlayerEvent};
 use crate::services::pybackend::PythonBackend;
 use crate::services::settings::{AppSettings, SettingsStore};
 use crate::services::subtitles::{AudioTrack, SubtitleTrack};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -26,6 +27,8 @@ pub struct PlayerSlot {
     pub title: Option<String>,
     pub file_path: Option<String>,
     pub last_position_ms: i64,
+    /// Last position before the end. After a read error MPV jumps to the end.
+    pub resume_ms: i64,
     pub duration_ms: Option<i64>,
     pub last_saved_at: Option<Instant>,
     pub last_error: Option<String>,
@@ -160,6 +163,9 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
             let to_save = {
                 let mut slot = lock_player(&state);
                 slot.last_position_ms = *position_ms;
+                if slot.duration_ms.is_some_and(|duration| *position_ms < duration - 2000) {
+                    slot.resume_ms = *position_ms;
+                }
                 let due = slot.movie_id.is_some()
                     && slot
                         .last_saved_at
@@ -198,23 +204,23 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
         PlayerEvent::Duration { duration_ms } => {
             apply_duration(&state, Some(*duration_ms));
         }
+        PlayerEvent::EndFile { reason } if reason == "eof" => {
+            // MPV also reports the end when it can no longer read the file. The
+            // check may wait for a slow drive: never on the MPV reader thread.
+            let app = app.clone();
+            std::thread::spawn(move || finish_movie(&app));
+            return;
+        }
         PlayerEvent::EndFile { reason } => {
             // Hide the native picture so the page can show its overlays
             // (finished card, error card) in the video area.
             set_surface_visible(app, false);
-            let (movie_id, position, duration) = {
+            let (movie_id, position) = {
                 let slot = lock_player(&state);
-                (slot.movie_id, slot.last_position_ms, slot.duration_ms)
+                (slot.movie_id, slot.last_position_ms)
             };
             if let Some(id) = movie_id {
-                if reason == "eof" {
-                    // Finished: store the end position so the movie is not
-                    // offered as "continue watching".
-                    let final_position = duration.unwrap_or(position).max(position);
-                    if final_position > 0 {
-                        let _ = state.db.upsert_progress(id, final_position);
-                    }
-                } else if reason != "redirect" && position > 0 {
+                if reason != "redirect" && position > 0 {
                     let _ = state.db.upsert_progress(id, position);
                 }
             }
@@ -253,6 +259,40 @@ pub fn handle_mpv_event(app: &AppHandle, event: &PlayerEvent) {
         _ => {}
     }
     let _ = app.emit(EVENT_PLAYER, event);
+}
+
+/// The end of a movie: watched to the end, or stopped by a read error.
+fn finish_movie(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (movie_id, path, position, duration, resume) = {
+        let slot = lock_player(&state);
+        let (Some(id), Some(path)) = (slot.movie_id, slot.file_path.clone()) else { return };
+        (id, path, slot.last_position_ms, slot.duration_ms, slot.resume_ms)
+    };
+    let readable = check_readable(Path::new(&path), READ_TIMEOUT);
+    if lock_player(&state).movie_id != Some(movie_id) {
+        return; // Another movie was opened meanwhile.
+    }
+    set_surface_visible(app, false);
+    let event = match readable {
+        Ok(()) => {
+            // Finished: store the end position so the movie is not offered as
+            // "continue watching".
+            let end = duration.unwrap_or(position).max(position);
+            if end > 0 {
+                let _ = state.db.upsert_progress(movie_id, end);
+            }
+            PlayerEvent::EndFile { reason: "eof".to_string() }
+        }
+        Err(error) => {
+            let _ = state.db.upsert_progress(movie_id, resume);
+            let mut slot = lock_player(&state);
+            slot.last_position_ms = resume;
+            slot.last_error = Some(error.message.clone());
+            PlayerEvent::Error { message: error.message }
+        }
+    };
+    let _ = app.emit(EVENT_PLAYER, &event);
 }
 
 /// True when a movie is open and MPV has a picture to show (video output

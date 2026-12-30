@@ -27,6 +27,10 @@ export interface AppSettings {
   subtitleMaxWidth: number;
   defaultSubtitlePlaybackMode: SubtitlePlaybackMode;
   defaultRepeatCount: number;
+  /** Shadow mode: time to speak, in percent of the sentence length. */
+  shadowPausePercent: number;
+  shadowAutoNext: boolean;
+  shadowRecord: boolean;
   // Cinema watching preferences (Milestone 5).
   volume: number;
   seekStepSeconds: number;
@@ -198,7 +202,7 @@ export interface SubtitleFileDetail extends SubtitleFileSummary {
 }
 
 /** How the sentence controller plays a selected sentence. */
-export type SubtitlePlaybackMode = "single" | "repeat" | "repeatCount" | "continuous";
+export type SubtitlePlaybackMode = "single" | "repeat" | "repeatCount" | "continuous" | "shadow";
 
 /** Sentence repetition state (owned by SubtitlePlaybackController). */
 export interface SubtitlePlaybackState {
@@ -207,7 +211,7 @@ export interface SubtitlePlaybackState {
   /** Sentence that is playing now (follows playback in continuous mode). */
   activeSegmentId: string | null;
   playbackMode: SubtitlePlaybackMode;
-  /** Number used by the "repeat N times" mode (2 - 10). */
+  /** Number used by the "repeat N times" mode (1 - 10). */
   repeatCount: number;
   /** Completed plays of the selected sentence in the current session. */
   completedRepetitions: number;
@@ -221,6 +225,10 @@ export interface SubtitlePlaybackState {
   isSessionActive: boolean;
   /** True while MPV is paused, including a pause halfway through a sentence. */
   isPlayerPaused: boolean;
+  /** Sentence shown as current: selected, playing, or the last one spoken. */
+  focusSegmentId: string | null;
+  /** Length of "your turn" in Shadow mode while the movie waits, otherwise null. */
+  turnMs: number | null;
 }
 
 export type PlayerStatus = "idle" | "loading" | "playing" | "paused" | "ended" | "error";
@@ -452,3 +460,48 @@ export interface Diagnostics {
 }
 
 export type Page = "home" | "library" | "player" | "practice" | "vocabulary" | "settings";
+
+/** A word or phrase saved from a movie line. */
+export interface VocabularyEntry {
+  id: number;
+  text: string;
+  /** Meaning written by the learner. */
+  note: string;
+  sentence: string;
+  /** The same moment in a subtitle file of another language. */
+  translation: string | null;
+  /** Null when the movie was removed from the library. */
+  movieId: number | null;
+  movieTitle: string;
+  startMs: number;
+  endMs: number;
+  level: number;
+  reviews: number;
+  dueAt: string;
+  due: boolean;
+  createdAt: string;
+  goodDays: number;
+  easyDays: number;
+}
+
+export interface NewVocabulary {
+  text: string;
+  note: string;
+  sentence: string;
+  movieId: number;
+  startMs: number;
+  endMs: number;
+}
+
+export interface SavedVocabulary {
+  entry: VocabularyEntry;
+  created: boolean;
+}
+
+export type ReviewGrade = "again" | "good" | "easy";
+
+/** Base64 picture (JPEG) and sound (M4A) saved with a word. */
+export interface SceneMedia {
+  image: string | null;
+  audio: string | null;
+}

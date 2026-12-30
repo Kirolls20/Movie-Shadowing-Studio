@@ -44,6 +44,12 @@ pub struct AppSettings {
     pub default_subtitle_playback_mode: String,
     /// Default repeat count used by "Repeat N" (2 - 10).
     pub default_repeat_count: u32,
+    /// Shadow mode: time to speak, as a percentage of the sentence length.
+    pub shadow_pause_percent: u32,
+    /// Shadow mode: go to the next sentence after the last repetition.
+    pub shadow_auto_next: bool,
+    /// Shadow mode: record the learner during their turn.
+    pub shadow_record: bool,
     /// Last audible/selected volume (0 - 100). Restored when a movie opens.
     pub volume: f64,
     /// Arrow-key seek step in seconds (1 - 60).
@@ -98,6 +104,9 @@ impl Default for AppSettings {
             subtitle_max_width: 80,
             default_subtitle_playback_mode: "single".to_string(),
             default_repeat_count: 3,
+            shadow_pause_percent: 150,
+            shadow_auto_next: true,
+            shadow_record: false,
             volume: 100.0,
             seek_step_seconds: 5,
             pause_on_minimize: false,
@@ -199,10 +208,12 @@ impl AppSettings {
         self.default_subtitle_playback_mode = match self.default_subtitle_playback_mode.trim() {
             "repeat" => "repeat".to_string(),
             "repeatCount" => "repeatCount".to_string(),
+            "shadow" => "shadow".to_string(),
             "continuous" => "continuous".to_string(),
             _ => "single".to_string(),
         };
         self.default_repeat_count = self.default_repeat_count.clamp(2, 10);
+        self.shadow_pause_percent = self.shadow_pause_percent.clamp(100, 300);
 
         // Cinema audio and subtitle preferences.
         if !self.volume.is_finite() {

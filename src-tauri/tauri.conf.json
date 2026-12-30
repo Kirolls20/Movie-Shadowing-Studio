@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Movie Shadowing Studio",
+  "productName": "Mimicut",
   "version": "0.3.0",
   "identifier": "com.movieshadowing.studio",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Movie Shadowing Studio",
+        "title": "Mimicut",
         "width": 1280,
         "height": 800,
         "minWidth": 1024,

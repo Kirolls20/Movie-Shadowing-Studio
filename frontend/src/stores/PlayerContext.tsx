@@ -164,7 +164,8 @@ function reducer(state: PlayerUiState, action: Action): PlayerUiState {
 
 export interface PlayerContextValue {
   state: PlayerUiState;
-  openMovie: (movieId: number) => Promise<void>;
+  /** Opens a movie where it was left, or at `startAtMs`. */
+  openMovie: (movieId: number, startAtMs?: number | null) => Promise<void>;
   closePlayer: () => Promise<void>;
   togglePause: () => Promise<void>;
   seek: (positionMs: number) => Promise<void>;
@@ -228,10 +229,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const openMovie = useCallback(async (movieId: number) => {
+  const openMovie = useCallback(async (movieId: number, startAtMs: number | null = null) => {
     dispatch({ type: "open-start", movieId });
     try {
-      const snapshot = await videoPlayerService.openMovie(movieId);
+      const snapshot = await videoPlayerService.openMovie(movieId, startAtMs);
       dispatch({ type: "opened", state: snapshot });
     } catch (caught) {
       dispatch({ type: "open-failed", message: errorMessage(caught) });
