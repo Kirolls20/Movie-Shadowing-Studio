@@ -625,12 +625,22 @@ hearing-impaired preference are stored in SQLite (`subtitle_preferences`).
   with the Windows SDK (tested with Rust 1.101.0 and VS 2019 Build Tools / MSVC 14.29)
 - FFmpeg on PATH (optional: thumbnails and early duration detection)
 - MPV portable (run `scripts/fetch-mpv.ps1`)
+- Python 3 on PATH with `backend/requirements.txt` installed (the subtitle helper)
+
+The database, settings, saved words and your movie library live in `%APPDATA%` on each PC. Git carries
+only the code, so movies are imported again on a new PC.
 
 ## Installation and commands
 
 ```bash
+# 0. Check what this PC is missing (Node, Rust, MPV, Python...) and how to fix it
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-setup.ps1
+
 # 1. MPV (once)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-mpv.ps1
+
+# Subtitle helper (once): the app starts it with Python. Without this, subtitles do not load.
+python -m pip install -r backend/requirements.txt
 
 # Optional: live subtitles (once; needs Python 3, downloads about 710 MB)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-live-subtitles.ps1
